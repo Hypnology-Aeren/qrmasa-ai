@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>QRMasa - Test QR Kodları</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #FAF8F5;
+      color: #1C1917;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    header {
+      max-width: 1100px;
+      margin: 0 auto 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 22px; }
+    .sub { color: #6B655E; font-size: 13px; margin-top: 4px; }
+    .print-btn {
+      background: #2D4F3C;
+      color: #FFFFFF;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .grid {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: #FFFFFF;
+      border: 1px solid #E6E1D8;
+      border-radius: 16px;
+      padding: 18px;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .venue { font-size: 12px; font-weight: 700; color: #2D4F3C; }
+    .card h2 { font-size: 16px; margin: 4px 0 2px; }
+    .code { font-size: 12px; color: #6B655E; margin-bottom: 10px; }
+    .card img {
+      width: 240px;
+      height: 240px;
+      display: block;
+      margin: 0 auto;
+      image-rendering: pixelated;
+    }
+    @media print {
+      body { background: #FFFFFF; padding: 0; }
+      .print-btn { display: none; }
+      .grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>QRMasa Masa QR Kodları</h1>
+      <div class="sub">Telefon kamerasıyla doğrudan ekrandan okutarak test edebilirsiniz (13 masa).</div>
+    </div>
+    <button class="print-btn" type="button" onclick="window.print()">Yazdır</button>
+  </header>
+  <main class="grid">
+    
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 1 (Bahçe)</h2>
+      <div class="code">MASA-01</div>
+      <img src="anadolu-bistro-MASA-01.png" alt="Anadolu Bistro & Roastery Masa 1 (Bahçe) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 2 (Bahçe)</h2>
+      <div class="code">MASA-02</div>
+      <img src="anadolu-bistro-MASA-02.png" alt="Anadolu Bistro & Roastery Masa 2 (Bahçe) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 3 (Bahçe)</h2>
+      <div class="code">MASA-03</div>
+      <img src="anadolu-bistro-MASA-03.png" alt="Anadolu Bistro & Roastery Masa 3 (Bahçe) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 4 (Bahçe)</h2>
+      <div class="code">MASA-04</div>
+      <img src="anadolu-bistro-MASA-04.png" alt="Anadolu Bistro & Roastery Masa 4 (Bahçe) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 5 (İç Mekan)</h2>
+      <div class="code">MASA-05</div>
+      <img src="anadolu-bistro-MASA-05.png" alt="Anadolu Bistro & Roastery Masa 5 (İç Mekan) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 6 (İç Mekan)</h2>
+      <div class="code">MASA-06</div>
+      <img src="anadolu-bistro-MASA-06.png" alt="Anadolu Bistro & Roastery Masa 6 (İç Mekan) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 7 (İç Mekan)</h2>
+      <div class="code">MASA-07</div>
+      <img src="anadolu-bistro-MASA-07.png" alt="Anadolu Bistro & Roastery Masa 7 (İç Mekan) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Anadolu Bistro & Roastery</div>
+      <h2>Masa 8 (İç Mekan)</h2>
+      <div class="code">MASA-08</div>
+      <img src="anadolu-bistro-MASA-08.png" alt="Anadolu Bistro & Roastery Masa 8 (İç Mekan) QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Moda Sahil Kahve & Mutfak</div>
+      <h2>Sahil Masa 1</h2>
+      <div class="code">MASA-01</div>
+      <img src="moda-sahil-kafe-MASA-01.png" alt="Moda Sahil Kahve & Mutfak Sahil Masa 1 QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Moda Sahil Kahve & Mutfak</div>
+      <h2>Sahil Masa 2</h2>
+      <div class="code">MASA-02</div>
+      <img src="moda-sahil-kafe-MASA-02.png" alt="Moda Sahil Kahve & Mutfak Sahil Masa 2 QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Moda Sahil Kahve & Mutfak</div>
+      <h2>Sahil Masa 3</h2>
+      <div class="code">MASA-03</div>
+      <img src="moda-sahil-kafe-MASA-03.png" alt="Moda Sahil Kahve & Mutfak Sahil Masa 3 QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Moda Sahil Kahve & Mutfak</div>
+      <h2>Sahil Masa 4</h2>
+      <div class="code">MASA-04</div>
+      <img src="moda-sahil-kafe-MASA-04.png" alt="Moda Sahil Kahve & Mutfak Sahil Masa 4 QR kodu" width="240" height="240" />
+    </article>
+
+    <article class="card">
+      <div class="venue">Moda Sahil Kahve & Mutfak</div>
+      <h2>Sahil Masa 5</h2>
+      <div class="code">MASA-05</div>
+      <img src="moda-sahil-kafe-MASA-05.png" alt="Moda Sahil Kahve & Mutfak Sahil Masa 5 QR kodu" width="240" height="240" />
+    </article>
+  </main>
+</body>
+</html>

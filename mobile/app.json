@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "QRMasa AI",
+    "slug": "qrmasa-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "qrmasa",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Masadaki QR menü kodunu okutmak için kamera izni gereklidir.",
+        "NSPhotoLibraryUsageDescription": "Menü ürünlerine fotoğraf eklemek için galeri izni gereklidir."
+      }
+    },
+    "android": {
+      "permissions": ["CAMERA"],
+      "usesCleartextTraffic": true
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Masadaki QR kodu okutarak menüye giriş yapabilmek için kameranıza erişim izni verin."
+        }
+      ],
+      "expo-secure-store",
+      "expo-image-picker"
+    ]
+  }
+}
