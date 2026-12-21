@@ -239,7 +239,7 @@ export const ProductCustomizeModal: React.FC<Props> = ({
               <Text style={styles.qtyValue}>{quantity}</Text>
               <Pressable
                 style={({ pressed }) => [styles.qtyBtn, pressed && styles.pressedSoft]}
-                onPress={() => setQuantity((q) => Math.min(product.stock, q + 1))}
+                onPress={() => setQuantity((q) => Math.min(20, q + 1))}
                 accessibilityLabel="Adedi artır"
               >
                 <Ionicons name="add" size={iconSize.md} color={colors.textPrimary} />
@@ -259,7 +259,7 @@ export const ProductCustomizeModal: React.FC<Props> = ({
               <Text style={styles.addBtnText}>
                 {product.isAvailable
                   ? `Sepete ekle (${totalPrice.toFixed(2)} ₺)`
-                  : 'Stokta yok'}
+                  : 'Satışa kapalı'}
               </Text>
             </Pressable>
           </View>
