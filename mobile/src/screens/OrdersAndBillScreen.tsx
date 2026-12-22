@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -7,6 +7,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  Vibration,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -42,6 +43,10 @@ export const OrdersAndBillScreen: React.FC = () => {
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
   const [checkoutToken, setCheckoutToken] = useState<string | null>(null);
   const [guestPayerName, setGuestPayerName] = useState('');
+  const [tipPercent, setTipPercent] = useState<number>(0);
+  const [couponCode, setCouponCode] = useState('');
+  const [readyAlertOrderId, setReadyAlertOrderId] = useState<number | null>(null);
+  const prevStatusesRef = useRef<Map<number, OrderStatus>>(new Map());
 
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
@@ -63,10 +68,27 @@ export const OrdersAndBillScreen: React.FC = () => {
     setReviewRating(5);
     fetchBillAndOrders();
     const interval = setInterval(() => {
-      fetchBillAndOrders();
+      fetchBillAndOrders(true);
     }, 6000);
     return () => clearInterval(interval);
   }, [session?.sessionToken]);
+
+  useEffect(() => {
+    const orders = billSummary?.orders || [];
+    const prevMap = prevStatusesRef.current;
+    let newlyReadyId: number | null = null;
+    for (const o of orders) {
+      const prev = prevMap.get(o.id);
+      if (prev && prev !== 'READY' && o.status === 'READY') {
+        newlyReadyId = o.id;
+      }
+      prevMap.set(o.id, o.status);
+    }
+    if (newlyReadyId !== null) {
+      setReadyAlertOrderId(newlyReadyId);
+      Vibration.vibrate([0, 220, 100, 220]);
+    }
+  }, [billSummary?.orders]);
 
   const handleSubmitReview = async () => {
     if (!billSummary?.session.venueId || submittingReview) return;
@@ -128,6 +150,17 @@ export const OrdersAndBillScreen: React.FC = () => {
   };
 
   const previewAmount = calculatePreviewAmount();
+  const computedTip = Math.round(((previewAmount * tipPercent) / 100) * 100) / 100;
+  const normalizedCoupon = couponCode.trim().toUpperCase();
+  const computedDiscount =
+    normalizedCoupon === 'HOSGELDIN10'
+      ? Math.round(previewAmount * 0.1 * 100) / 100
+      : normalizedCoupon === 'KAHVE15'
+      ? Math.round(previewAmount * 0.15 * 100) / 100
+      : normalizedCoupon === 'QRMASA20'
+      ? Math.min(previewAmount, 20)
+      : 0;
+  const finalPayPreview = Math.max(0, Math.round((previewAmount - computedDiscount + computedTip) * 100) / 100);
 
   const handleStartPayment = async () => {
     if (!session?.sessionToken) return;
@@ -155,6 +188,8 @@ export const OrdersAndBillScreen: React.FC = () => {
           totalPeople,
           payingShares,
           itemIds: selectedItemIds,
+          tipAmount: computedTip,
+          couponCode: normalizedCoupon || undefined,
         },
       });
 
@@ -197,6 +232,26 @@ export const OrdersAndBillScreen: React.FC = () => {
 
   return (
     <View style={styles.container}>
+      {readyAlertOrderId ? (
+        <Pressable
+          onPress={() => setReadyAlertOrderId(null)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.sm,
+            backgroundColor: colors.success,
+            paddingHorizontal: spacing.lg,
+            paddingVertical: spacing.sm,
+          }}
+        >
+          <Ionicons name="checkmark-circle" size={iconSize.sm} color="#FFFFFF" />
+          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700', flex: 1 }}>
+            Siparişiniz hazır! (#{readyAlertOrderId})
+          </Text>
+          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '600' }}>Tamam</Text>
+        </Pressable>
+      ) : null}
+
       <View style={styles.tabHeader}>
         <Pressable
           style={({ pressed }) => [
@@ -284,7 +339,10 @@ export const OrdersAndBillScreen: React.FC = () => {
                         size={iconSize.sm}
                         color={colors.danger}
                       />
-                      <Text style={styles.cancelledText}>Bu sipariş iptal edildi</Text>
+                      <Text style={styles.cancelledText}>
+                        Bu sipariş iptal edildi
+                        {order.cancelReason ? ` (${order.cancelReason})` : ''}
+                      </Text>
                     </View>
                   ) : (
                     <View style={styles.stepperRow}>
@@ -587,7 +645,55 @@ export const OrdersAndBillScreen: React.FC = () => {
 
                 {!user && (
                   <View style={styles.guestPayBox}>
-                    <Text style={styles.guestPayLabel}>Ödeyen adı (isteğe bağlı)</Text>
+                    <View style={{ marginBottom: spacing.md, gap: spacing.sm }}>
+                    <Text style={styles.guestPayLabel}>Bahşiş (isteğe bağlı)</Text>
+                    <View style={{ flexDirection: 'row', gap: spacing.xs }}>
+                      {[0, 5, 10, 15].map((pct) => (
+                        <Pressable
+                          key={pct}
+                          onPress={() => setTipPercent(pct)}
+                          style={{
+                            flex: 1,
+                            paddingVertical: 8,
+                            borderRadius: radius.sm,
+                            alignItems: 'center',
+                            borderWidth: 1,
+                            borderColor: tipPercent === pct ? colors.accent : colors.borderSubtle,
+                            backgroundColor: tipPercent === pct ? colors.accentSoft : colors.bgCanvas,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '700',
+                              color: tipPercent === pct ? colors.accentText : colors.textSecondary,
+                            }}
+                          >
+                            {pct === 0 ? 'Yok' : `%${pct}`}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <Text style={styles.guestPayLabel}>Kupon kodu (HOSGELDIN10, KAHVE15, QRMASA20)</Text>
+                    <TextInput
+                      value={couponCode}
+                      onChangeText={(txt) => setCouponCode(txt.toUpperCase())}
+                      placeholder="Kupon kodu giriniz"
+                      placeholderTextColor={colors.textMuted}
+                      autoCapitalize="characters"
+                      style={styles.guestPayInput}
+                    />
+                    {computedDiscount > 0 || computedTip > 0 ? (
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary }}>
+                        Ara toplam: {previewAmount.toFixed(2)} ₺
+                        {computedDiscount > 0 ? `  •  İndirim: -${computedDiscount.toFixed(2)} ₺` : ''}
+                        {computedTip > 0 ? `  •  Bahşiş: +${computedTip.toFixed(2)} ₺` : ''}
+                        {`  •  Ödenecek: ${finalPayPreview.toFixed(2)} ₺`}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <Text style={styles.guestPayLabel}>Ödeyen adı (isteğe bağlı)</Text>
                     <TextInput
                       value={guestPayerName}
                       onChangeText={setGuestPayerName}

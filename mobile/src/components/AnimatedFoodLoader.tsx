@@ -423,7 +423,7 @@ const styles = StyleSheet.create({
   refreshBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.lg,
     backgroundColor: colors.bgSurface,
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
@@ -432,10 +432,12 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
+    overflow: 'hidden',
   },
   refreshStage: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
   },
   refreshSideThumb: {
     width: 34,

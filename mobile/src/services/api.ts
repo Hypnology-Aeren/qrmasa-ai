@@ -174,6 +174,11 @@ export async function apiRequest<T = any>(
   try {
     response = await fetchWithTimeout(`${currentApiUrl}${path}`, requestInit, REQUEST_TIMEOUT_MS);
   } catch (_err) {
+    if (method !== 'GET') {
+      throw new Error(
+        `Sunucuya ulaşılamadı (${currentApiUrl}). İşlemin çift oluşmaması için otomatik tekrar yapılmadı; lütfen kontrol edip tekrar deneyin.`
+      );
+    }
     const prevUrl = currentApiUrl;
     const discovered = await resolveReachableApiBaseUrl();
     if (discovered && discovered !== prevUrl) {

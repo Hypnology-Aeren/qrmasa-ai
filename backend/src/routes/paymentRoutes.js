@@ -14,6 +14,12 @@ const {
 
 const router = express.Router();
 
+const COUPONS = {
+  HOSGELDIN10: { type: 'PERCENT', value: 10 },
+  KAHVE15: { type: 'PERCENT', value: 15 },
+  QRMASA20: { type: 'FIXED', value: 20 },
+};
+
 router.post('/initiate', optionalAuth, async (req, res) => {
   try {
     const {
@@ -24,6 +30,8 @@ router.post('/initiate', optionalAuth, async (req, res) => {
       payingShares = 1,
       itemIds = [],
       customAmount,
+      tipAmount = 0,
+      couponCode = '',
     } = req.body || {};
 
     if (!sessionToken) {
@@ -52,8 +60,13 @@ router.post('/initiate', optionalAuth, async (req, res) => {
       amountToPay = bill.remainingAmount;
       splitInfo = { type: 'FULL' };
     } else if (paymentMode === 'EQUAL_SPLIT') {
-      const people = Math.max(2, Math.min(20, Math.floor(Number(totalPeople || 2))));
-      const shares = Math.max(1, Math.min(people, Math.floor(Number(payingShares || 1))));
+      const rawPeople = Number(totalPeople || 2);
+      const rawShares = Number(payingShares || 1);
+      if (!Number.isFinite(rawPeople) || !Number.isFinite(rawShares)) {
+        return res.status(400).json({ error: 'Geçersiz kişi veya pay sayısı.' });
+      }
+      const people = Math.max(2, Math.min(20, Math.floor(rawPeople)));
+      const shares = Math.max(1, Math.min(people, Math.floor(rawShares)));
       const perPerson = bill.totalAmount / people;
       let calculated = round2(perPerson * shares);
 
@@ -81,7 +94,7 @@ router.post('/initiate', optionalAuth, async (req, res) => {
       };
     } else if (paymentMode === 'CUSTOM') {
       const parsed = round2(Number(customAmount || 0));
-      if (parsed <= 0) {
+      if (!Number.isFinite(parsed) || parsed <= 0) {
         return res.status(400).json({ error: 'Lütfen geçerli bir ödeme tutarı giriniz.' });
       }
       amountToPay = Math.min(bill.remainingAmount, parsed);
@@ -94,6 +107,28 @@ router.post('/initiate', optionalAuth, async (req, res) => {
       return res.status(400).json({ error: 'Hesaplanan ödeme tutarı 0 TL olamaz.' });
     }
 
+    const baseAmount = round2(amountToPay);
+    const normalizedCoupon = String(couponCode || '').trim().toUpperCase();
+    let discountAmount = 0;
+    let appliedCoupon = '';
+    if (normalizedCoupon) {
+      const coupon = COUPONS[normalizedCoupon];
+      if (!coupon) {
+        return res.status(400).json({ error: 'Geçersiz kupon kodu.' });
+      }
+      appliedCoupon = normalizedCoupon;
+      discountAmount =
+        coupon.type === 'PERCENT'
+          ? round2((baseAmount * coupon.value) / 100)
+          : round2(coupon.value);
+      discountAmount = Math.min(baseAmount, Math.max(0, discountAmount));
+    }
+
+    const parsedTip = round2(Number(tipAmount || 0));
+    const safeTip = Number.isFinite(parsedTip) && parsedTip > 0 ? parsedTip : 0;
+    const chargeAmount = Math.max(0.01, round2(baseAmount - discountAmount + safeTip));
+    splitInfo.billCreditAmount = baseAmount;
+
     const checkoutToken = generateSecureToken('chk');
     const displayPayer =
       (req.user && req.user.full_name) ||
@@ -103,8 +138,9 @@ router.post('/initiate', optionalAuth, async (req, res) => {
     const insertRes = await db.query(
       `INSERT INTO payments (
         table_session_id, user_id, payer_name, payment_mode,
-        split_info, amount, currency, checkout_token, status
-      ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'TRY', $7, 'PENDING')
+        split_info, amount, tip_amount, discount_amount, coupon_code,
+        currency, checkout_token, status
+      ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, 'TRY', $10, 'PENDING')
       RETURNING *`,
       [
         bill.session.id,
@@ -112,7 +148,10 @@ router.post('/initiate', optionalAuth, async (req, res) => {
         displayPayer,
         paymentMode,
         JSON.stringify(splitInfo),
-        amountToPay,
+        chargeAmount,
+        safeTip,
+        discountAmount,
+        appliedCoupon,
         checkoutToken,
       ]
     );
@@ -123,7 +162,11 @@ router.post('/initiate', optionalAuth, async (req, res) => {
     return res.status(201).json({
       paymentId: insertRes.rows[0].id,
       checkoutToken,
-      amount: amountToPay,
+      amount: chargeAmount,
+      billCreditAmount: baseAmount,
+      tipAmount: safeTip,
+      discountAmount,
+      couponCode: appliedCoupon,
       paymentMode,
       splitInfo,
       checkoutUrl,
@@ -197,7 +240,7 @@ router.post('/webview/:checkoutToken/confirm', async (req, res) => {
 
     const result = await db.withTransaction(async (tx) => {
       const payRes = await tx.query(
-        'SELECT * FROM payments WHERE checkout_token = $1',
+        'SELECT * FROM payments WHERE checkout_token = $1 FOR UPDATE',
         [req.params.checkoutToken]
       );
       if (payRes.rows.length === 0) {
@@ -210,6 +253,21 @@ router.post('/webview/:checkoutToken/confirm', async (req, res) => {
       if (payment.status === 'SUCCESS') {
         const billSummary = await getTableBillSummary(payment.table_session_id, tx);
         return { payment, billSummary };
+      }
+      if (payment.status === 'FAILED') {
+        const err = new Error('Bu ödeme denemesi başarısız olarak sonlandırılmış.');
+        err.status = 400;
+        throw err;
+      }
+
+      await tx.query('SELECT id FROM table_sessions WHERE id = $1 FOR UPDATE', [
+        payment.table_session_id,
+      ]);
+      const currentBill = await getTableBillSummary(payment.table_session_id, tx);
+      if (!currentBill || currentBill.remainingAmount <= 0.01) {
+        const err = new Error('Bu masanın hesabı zaten tamamen ödenmiş.');
+        err.status = 400;
+        throw err;
       }
 
       let maskedCard = '**** **** **** 4242';

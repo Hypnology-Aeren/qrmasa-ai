@@ -1,5 +1,18 @@
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(data) {
+  return JSON.stringify(data).replace(/</g, '\\u003c');
+}
+
 function renderPaymentWebViewHtml({ payment, venueName, tableName, savedCards = [], apiBaseUrl }) {
-  const savedCardsJson = JSON.stringify(
+  const savedCardsJson = safeJsonForScript(
     savedCards.map((c) => ({
       id: c.id,
       holder: c.card_holder,
@@ -8,6 +21,10 @@ function renderPaymentWebViewHtml({ payment, venueName, tableName, savedCards = 
       expiry: `${c.expiry_month}/${c.expiry_year}`,
     }))
   );
+  const safeVenueName = escapeHtml(venueName);
+  const safeTableName = escapeHtml(tableName);
+  const safePayerName =
+    payment.payer_name && payment.payer_name !== 'Misafir' ? escapeHtml(payment.payer_name) : '';
 
   const modeLabels = {
     FULL: 'Tam Hesap Ödemesi (Tek Seferde)',
@@ -71,7 +88,7 @@ function renderPaymentWebViewHtml({ payment, venueName, tableName, savedCards = 
     </div>
 
     <div class="summary-card">
-      <div class="summary-venue">${venueName}, ${tableName}</div>
+      <div class="summary-venue">${safeVenueName}, ${safeTableName}</div>
       <div class="summary-mode">${modeText}</div>
       <div class="summary-amount">${Number(payment.amount).toFixed(2)} ₺</div>
     </div>
@@ -115,7 +132,7 @@ function renderPaymentWebViewHtml({ payment, venueName, tableName, savedCards = 
         </div>
 
         <label>Kart Üzerindeki İsim</label>
-        <input type="text" id="cardHolder" placeholder="AD SOYAD" value="${payment.payer_name !== 'Misafir' ? payment.payer_name : ''}" />
+        <input type="text" id="cardHolder" placeholder="AD SOYAD" value="${safePayerName}" />
 
         <label>Kart Numarası</label>
         <input type="tel" id="cardNumber" maxlength="19" placeholder="4543 6000 0000 4242" oninput="formatPan(this)" />
@@ -180,7 +197,20 @@ function renderPaymentWebViewHtml({ payment, venueName, tableName, savedCards = 
       savedCards.forEach((c, idx) => {
         const div = document.createElement('div');
         div.className = 'saved-card' + (idx === 0 ? ' active' : '');
-        div.innerHTML = '<div><strong>' + c.brand + '</strong> ' + c.masked + '<div style="font-size:11px;color:#6B655E;">' + c.holder + ' (' + c.expiry + ')</div></div><div>Seçili</div>';
+        const left = document.createElement('div');
+        const brandEl = document.createElement('strong');
+        brandEl.textContent = String(c.brand || '');
+        left.appendChild(brandEl);
+        left.appendChild(document.createTextNode(' ' + String(c.masked || '')));
+        const metaEl = document.createElement('div');
+        metaEl.style.fontSize = '11px';
+        metaEl.style.color = '#6B655E';
+        metaEl.textContent = String(c.holder || '') + ' (' + String(c.expiry || '') + ')';
+        left.appendChild(metaEl);
+        const right = document.createElement('div');
+        right.textContent = 'Seçili';
+        div.appendChild(left);
+        div.appendChild(right);
         div.onclick = () => {
           selectedSavedCardId = c.id;
           document.querySelectorAll('.saved-card').forEach(el => el.classList.remove('active'));

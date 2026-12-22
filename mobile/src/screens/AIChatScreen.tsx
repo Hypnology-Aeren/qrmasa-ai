@@ -46,10 +46,14 @@ export const AIChatScreen: React.FC<Props> = ({ onSelectProduct, onClose, onOpen
 
   const toggleQuickAllergy = async (alg: string) => {
     if (!user) return;
-    const next = activeAllergies.includes(alg)
-      ? activeAllergies.filter((a) => a !== alg)
-      : [...activeAllergies, alg];
-    await updateDietaryPreferences(next, activeDislikes);
+    try {
+      const next = activeAllergies.includes(alg)
+        ? activeAllergies.filter((a) => a !== alg)
+        : [...activeAllergies, alg];
+      await updateDietaryPreferences(next, activeDislikes);
+    } catch {
+      // ignore transient error
+    }
   };
 
   const handleSend = async (customText?: string) => {
@@ -72,7 +76,8 @@ export const AIChatScreen: React.FC<Props> = ({ onSelectProduct, onClose, onOpen
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'android' ? 24 : 0}
     >
       <View style={styles.header}>
         <View style={styles.headerTop}>

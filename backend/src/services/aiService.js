@@ -314,7 +314,7 @@ function buildLocalTurkishReply(message, intent, topMatches, venueName) {
 
 async function callExternalLlm({ message, venueName, products, allergies, dislikes, fallbackMatches }) {
   const compactMenu = products
-    .filter((p) => p.is_available && Number(p.stock) > 0)
+    .filter((p) => p.is_available !== false)
     .map((p) => ({
       id: p.id,
       name: p.name,
@@ -436,7 +436,7 @@ async function generateMenuRecommendation({
         const hydrated = (llmResult.recommendations || [])
           .map((rec) => {
             const prod = productById.get(Number(rec.productId));
-            if (!prod || !prod.is_available || Number(prod.stock) <= 0) return null;
+            if (!prod || prod.is_available === false) return null;
             return {
               product: prod,
               reason: rec.reason || 'Menümüzden size özel öneri',

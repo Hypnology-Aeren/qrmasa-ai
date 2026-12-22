@@ -23,7 +23,6 @@ import { useSessionStore } from '../store/useSessionStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { showErrorDialog } from '../store/useDialogStore';
 import { AnimatedFoodLoader } from '../components/AnimatedFoodLoader';
-import { TableQrModal } from '../components/TableQrModal';
 import { colors, hitSlop, iconSize, radius, spacing, typography } from '../theme/tokens';
 
 interface Props {
@@ -37,7 +36,7 @@ export const EntryScreen: React.FC<Props> = ({
   onOpenProfile,
   backHandlerRef,
 }) => {
-  const { browseVenue, enterWithQr, enterWithTable } = useSessionStore();
+  const { browseVenue, enterWithQr, enterWithTable, enterWithShareCode } = useSessionStore();
   const { user } = useAuthStore();
   const { width } = useWindowDimensions();
 
@@ -48,6 +47,7 @@ export const EntryScreen: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [entering, setEntering] = useState(false);
+  const [shareCodeInput, setShareCodeInput] = useState('');
 
   const venueCardWidth =
     venues.length <= 1
@@ -58,7 +58,6 @@ export const EntryScreen: React.FC<Props> = ({
   const [scannedLock, setScannedLock] = useState(false);
 
   const [apiUrlInput, setApiUrlInput] = useState(getApiBaseUrl());
-  const [qrModalTable, setQrModalTable] = useState<CafeTable | null>(null);
 
   const ambientFade = useRef(new Animated.Value(1)).current;
   const ambientKb = useRef(new Animated.Value(0)).current;
@@ -140,10 +139,6 @@ export const EntryScreen: React.FC<Props> = ({
   useEffect(() => {
     if (!backHandlerRef) return;
     backHandlerRef.current = () => {
-      if (qrModalTable) {
-        setQrModalTable(null);
-        return true;
-      }
       if (mode === 'QR') {
         setMode('VENUES');
         return true;
@@ -153,7 +148,7 @@ export const EntryScreen: React.FC<Props> = ({
     return () => {
       if (backHandlerRef) backHandlerRef.current = null;
     };
-  }, [backHandlerRef, qrModalTable, mode]);
+  }, [backHandlerRef, mode]);
 
   const handleQrScan = async (qrData: string) => {
     if (scannedLock || entering) return;
@@ -431,11 +426,33 @@ export const EntryScreen: React.FC<Props> = ({
                       </View>
                       <View style={styles.venueActionsRow}>
                         <Pressable
-                          style={({ pressed }) => [styles.browseMenuBtn, pressed && styles.pressedSoft]}
-                          onPress={() => browseVenue(v)}
+                          style={({ pressed }) => [
+                            styles.browseMenuBtn,
+                            v.is_open === false && { opacity: 0.5 },
+                            pressed && styles.pressedSoft,
+                          ]}
+                          disabled={v.is_open === false}
+                          onPress={async () => {
+                            try {
+                              await browseVenue(v);
+                            } catch (err: any) {
+                              showErrorDialog('Menü yüklenemedi', err?.message || 'Lütfen tekrar deneyin.');
+                            }
+                          }}
                         >
-                          <Ionicons name="book-outline" size={iconSize.sm} color={colors.accent} />
-                          <Text style={styles.browseMenuText}>Menüyü incele</Text>
+                          <Ionicons
+                            name={v.is_open === false ? 'lock-closed-outline' : 'book-outline'}
+                            size={iconSize.sm}
+                            color={v.is_open === false ? colors.textMuted : colors.accent}
+                          />
+                          <Text
+                            style={[
+                              styles.browseMenuText,
+                              v.is_open === false && { color: colors.textMuted },
+                            ]}
+                          >
+                            {v.is_open === false ? 'Şu an kapalı' : 'Menüyü incele'}
+                          </Text>
                         </Pressable>
                       </View>
                     </View>
@@ -445,80 +462,55 @@ export const EntryScreen: React.FC<Props> = ({
             </ScrollView>
 
             {selectedVenue && (
-              <>
-                <View style={styles.sectionHeaderRow}>
-                  <Text style={styles.sectionTitleCompact}>{selectedVenue.name} masaları</Text>
-                  {tables.length > 0 ? (
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.headerActionLink,
-                        pressed && styles.pressedSoft,
-                      ]}
-                      hitSlop={hitSlop}
-                      onPress={() => setQrModalTable(tables[0])}
-                    >
-                      <Ionicons name="qr-code-outline" size={iconSize.sm} color={colors.accent} />
-                      <Text style={styles.headerActionLinkText}>QR kodları</Text>
-                    </Pressable>
-                  ) : null}
+              <View style={styles.joinByCodeCard}>
+                <Text style={styles.sectionTitleCompact}>Masaya katılım</Text>
+                <Text style={styles.joinHintText}>
+                  Başkalarının hesabına erişilmemesi için masaya QR okutarak veya arkadaşlarınızın
+                  paylaştığı 6 haneli masa kodu ile katılabilirsiniz.
+                </Text>
+                <View style={styles.shareCodeRow}>
+                  <TextInput
+                    value={shareCodeInput}
+                    onChangeText={(txt) => setShareCodeInput(txt.toUpperCase())}
+                    placeholder="Örn: A7K2M9"
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="characters"
+                    maxLength={8}
+                    style={styles.shareCodeInput}
+                  />
+                  <Pressable
+                    style={({ pressed }) => [styles.joinBtn, pressed && styles.pressedSoft]}
+                    disabled={entering || !shareCodeInput.trim()}
+                    onPress={async () => {
+                      if (!shareCodeInput.trim()) return;
+                      setEntering(true);
+                      try {
+                        await enterWithShareCode(shareCodeInput.trim());
+                        setShareCodeInput('');
+                      } catch (err: any) {
+                        showErrorDialog('Masa kodu hatası', err?.message || 'Oturuma katılınamadı.');
+                      } finally {
+                        setEntering(false);
+                      }
+                    }}
+                  >
+                    <Text style={styles.joinBtnText}>Katıl</Text>
+                  </Pressable>
                 </View>
-                <View style={styles.tableGrid}>
-                  {tables.map((t) => {
-                    const hasActiveBill = Boolean(t.active_session_token);
-                    return (
-                      <Pressable
-                        key={t.id}
-                        style={({ pressed }) => [
-                          styles.tableCard,
-                          hasActiveBill && styles.tableCardOccupied,
-                          pressed && styles.pressedSoft,
-                        ]}
-                        disabled={entering}
-                        onPress={() => handleTablePress(t.id)}
-                      >
-                        <View style={styles.tableTopRow}>
-                          <View style={styles.statusIndicator}>
-                            <View
-                              style={[
-                                styles.statusDot,
-                                { backgroundColor: hasActiveBill ? colors.warning : colors.success },
-                              ]}
-                            />
-                            <Text
-                              style={[
-                                styles.tableStatusBadge,
-                                hasActiveBill && styles.tableStatusOccupied,
-                              ]}
-                            >
-                              {hasActiveBill ? 'Açık hesap' : 'Müsait'}
-                            </Text>
-                          </View>
-                          <Pressable
-                            style={({ pressed }) => [
-                              styles.tableQrIconBtn,
-                              pressed && styles.pressedSoft,
-                            ]}
-                            hitSlop={hitSlop}
-                            accessibilityLabel={`${t.table_name || t.tableName} QR kodunu göster`}
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              setQrModalTable(t);
-                            }}
-                          >
-                            <Ionicons
-                              name="qr-code-outline"
-                              size={iconSize.sm}
-                              color={colors.accent}
-                            />
-                          </Pressable>
-                        </View>
-                        <Text style={styles.tableName}>{t.table_name || t.tableName}</Text>
-                        <Text style={styles.tableCap}>{t.capacity} kişilik</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </>
+
+                {tables.length > 0 && selectedVenue.is_open !== false ? (
+                  <Pressable
+                    style={({ pressed }) => [styles.demoTableBtn, pressed && styles.pressedSoft]}
+                    disabled={entering}
+                    onPress={() => handleTablePress(tables[0].id)}
+                  >
+                    <Ionicons name="flask-outline" size={iconSize.sm} color={colors.accent} />
+                    <Text style={styles.demoTableBtnText}>
+                      Demo Masa Aç ({tables[0].table_name || tables[0].tableName})
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
             )}
           </View>
         )}
@@ -530,24 +522,6 @@ export const EntryScreen: React.FC<Props> = ({
           </Text>
         </View>
       </ScrollView>
-
-      <TableQrModal
-        visible={Boolean(qrModalTable)}
-        venue={selectedVenue}
-        venues={venues}
-        onSelectVenue={async (v) => {
-          await selectVenue(v);
-          setQrModalTable(null);
-        }}
-        tables={tables}
-        selectedTable={qrModalTable}
-        onSelectTable={(t) => setQrModalTable(t)}
-        onClose={() => setQrModalTable(null)}
-        onEnterWithQr={(payload) => {
-          setScannedLock(false);
-          handleQrScan(payload);
-        }}
-      />
     </View>
   );
 };
@@ -843,28 +817,6 @@ const styles = StyleSheet.create({
   sectionTitleCompact: {
     ...typography.sectionTitle,
     flex: 1,
-  },
-  headerActionLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    minHeight: 40,
-    paddingHorizontal: spacing.md,
-    borderRadius: radius.sm,
-    backgroundColor: colors.accentSoft,
-  },
-  headerActionLinkText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.accentText,
-  },
-  tableQrIconBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.sm,
-    backgroundColor: colors.accentSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   qrVenueChipsScroll: {
     marginBottom: spacing.md,
@@ -1178,6 +1130,65 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     color: colors.textMuted,
     fontSize: 14,
+  },
+  joinByCodeCard: {
+    backgroundColor: colors.bgSurface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: spacing.lg,
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  joinHintText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    lineHeight: 18,
+  },
+  shareCodeRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  shareCodeInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    borderRadius: radius.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 10,
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: 1.5,
+    color: colors.textPrimary,
+    backgroundColor: colors.bgCanvas,
+  },
+  joinBtn: {
+    backgroundColor: colors.accent,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.sm,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  joinBtnText: {
+    color: colors.textOnAccent,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  demoTableBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: radius.sm,
+    backgroundColor: colors.accentSoft,
+    marginTop: spacing.xs,
+  },
+  demoTableBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.accentText,
   },
   teamFooter: {
     marginTop: spacing.xl,

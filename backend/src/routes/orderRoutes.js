@@ -82,6 +82,7 @@ async function getTableBillSummary(tableSessionId, client = db) {
     customerName: o.customer_name,
     status: o.status,
     note: o.note || '',
+    cancelReason: o.cancel_reason || '',
     totalAmount: Number(o.total_amount),
     createdAt: o.created_at,
     updatedAt: o.updated_at,
@@ -89,7 +90,8 @@ async function getTableBillSummary(tableSessionId, client = db) {
   }));
 
   const paymentsRes = await client.query(
-    `SELECT id, payer_name, payment_mode, split_info, amount, currency, provider, status, masked_card, transaction_ref, created_at, completed_at
+    `SELECT id, payer_name, payment_mode, split_info, amount, tip_amount, discount_amount, coupon_code,
+            currency, provider, status, masked_card, transaction_ref, created_at, completed_at
      FROM payments
      WHERE table_session_id = $1 AND status = 'SUCCESS'
      ORDER BY completed_at DESC, id DESC`,
@@ -103,7 +105,13 @@ async function getTableBillSummary(tableSessionId, client = db) {
   );
 
   const paidAmount = round2(
-    paymentsRes.rows.reduce((acc, p) => acc + Number(p.amount), 0)
+    paymentsRes.rows.reduce((acc, p) => {
+      const credit =
+        p.split_info && Number.isFinite(Number(p.split_info.billCreditAmount))
+          ? Number(p.split_info.billCreditAmount)
+          : Number(p.amount);
+      return acc + credit;
+    }, 0)
   );
 
   const remainingAmount = Math.max(0, round2(totalAmount - paidAmount));
@@ -118,6 +126,7 @@ async function getTableBillSummary(tableSessionId, client = db) {
     session: {
       id: session.id,
       sessionToken: session.session_token,
+      shareCode: session.share_code || '',
       status: session.status,
       venueId: session.venue_id,
       venueName: session.venue_name,
@@ -135,6 +144,9 @@ async function getTableBillSummary(tableSessionId, client = db) {
     payments: paymentsRes.rows.map((p) => ({
       ...p,
       amount: Number(p.amount),
+      tipAmount: Number(p.tip_amount || 0),
+      discountAmount: Number(p.discount_amount || 0),
+      couponCode: p.coupon_code || '',
     })),
   };
 }
@@ -316,6 +328,94 @@ router.get('/session/:sessionToken', async (req, res) => {
   } catch (err) {
     console.error('[Get Session Orders Error]', err);
     return res.status(500).json({ error: 'Sipariş ve hesap bilgileri alınamadı.' });
+  }
+});
+
+router.post('/service-request', optionalAuth, async (req, res) => {
+  try {
+    const { sessionToken, requestType = 'WAITER', note = '' } = req.body || {};
+    if (!sessionToken) {
+      return res.status(400).json({ error: 'Aktif masa oturumu bulunamadı.' });
+    }
+    const allowedTypes = new Set(['WAITER', 'WATER_NAPKIN', 'BILL_CASH']);
+    const safeType = allowedTypes.has(String(requestType).toUpperCase())
+      ? String(requestType).toUpperCase()
+      : 'WAITER';
+
+    const sRes = await db.query(
+      'SELECT * FROM table_sessions WHERE session_token = $1 LIMIT 1',
+      [String(sessionToken)]
+    );
+    if (sRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Masa oturumu bulunamadı.' });
+    }
+    const session = sRes.rows[0];
+    const insertRes = await db.query(
+      `INSERT INTO service_requests (venue_id, table_id, table_session_id, request_type, note, status)
+       VALUES ($1, $2, $3, $4, $5, 'PENDING')
+       RETURNING *`,
+      [session.venue_id, session.table_id, session.id, safeType, String(note || '').trim().slice(0, 200)]
+    );
+
+    return res.status(201).json({ request: insertRes.rows[0] });
+  } catch (err) {
+    console.error('[Create Service Request Error]', err);
+    return res.status(500).json({ error: 'Çağrı gönderilemedi.' });
+  }
+});
+
+router.get('/my-history', requireAuth, async (req, res) => {
+  try {
+    const ordersRes = await db.query(
+      `SELECT o.*, v.name AS venue_name, t.table_name
+       FROM orders o
+       JOIN venues v ON v.id = o.venue_id
+       JOIN table_sessions ts ON ts.id = o.table_session_id
+       JOIN cafe_tables t ON t.id = ts.table_id
+       WHERE o.user_id = $1
+       ORDER BY o.created_at DESC, o.id DESC
+       LIMIT 30`,
+      [req.user.id]
+    );
+    const orderIds = ordersRes.rows.map((o) => o.id);
+    const itemsByOrder = {};
+    if (orderIds.length > 0) {
+      const placeholders = orderIds.map((_, i) => `$${i + 1}`).join(', ');
+      const itemsRes = await db.query(
+        `SELECT * FROM order_items WHERE order_id IN (${placeholders}) ORDER BY id ASC`,
+        orderIds
+      );
+      for (const it of itemsRes.rows) {
+        if (!itemsByOrder[it.order_id]) itemsByOrder[it.order_id] = [];
+        itemsByOrder[it.order_id].push({
+          id: it.id,
+          productId: it.product_id,
+          productName: it.product_name,
+          quantity: Number(it.quantity),
+          unitPrice: Number(it.unit_price),
+          lineTotal: Number(it.line_total),
+          removedIngredients: it.removed_ingredients || [],
+          addedExtras: it.added_extras || [],
+        });
+      }
+    }
+    return res.json({
+      orders: ordersRes.rows.map((o) => ({
+        id: o.id,
+        venueId: o.venue_id,
+        venueName: o.venue_name,
+        tableName: o.table_name,
+        status: o.status,
+        note: o.note || '',
+        cancelReason: o.cancel_reason || '',
+        totalAmount: Number(o.total_amount),
+        createdAt: o.created_at,
+        items: itemsByOrder[o.id] || [],
+      })),
+    });
+  } catch (err) {
+    console.error('[Get My Order History Error]', err);
+    return res.status(500).json({ error: 'Sipariş geçmişi alınamadı.' });
   }
 });
 

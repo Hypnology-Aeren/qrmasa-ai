@@ -39,6 +39,8 @@ export interface Venue {
   coverImage?: string;
   table_count?: number;
   product_count?: number;
+  is_open?: boolean;
+  isOpen?: boolean;
 }
 
 export interface CafeTable {
@@ -65,6 +67,7 @@ export interface CafeTable {
 export interface TableSession {
   id: number;
   sessionToken: string;
+  shareCode?: string;
   status: 'OPEN' | 'PARTIALLY_PAID' | 'CLOSED';
   createdAt?: string;
 }
@@ -151,6 +154,7 @@ export interface Order {
   customerName: string;
   status: OrderStatus;
   note: string;
+  cancelReason?: string;
   totalAmount: number;
   isPaid?: boolean;
   unpaidAmount?: number;
@@ -179,6 +183,7 @@ export interface BillSummary {
   session: {
     id: number;
     sessionToken: string;
+    shareCode?: string;
     status: string;
     venueId: number;
     venueName: string;
@@ -217,6 +222,7 @@ export interface VenueReview {
   customerName: string;
   rating: number;
   comment: string;
+  isHidden?: boolean;
   createdAt: string;
 }
 
@@ -224,4 +230,39 @@ export interface VenueReviewSummary {
   averageRating: number;
   totalReviews: number;
   distribution: Record<'1' | '2' | '3' | '4' | '5', number>;
+}
+
+export interface ServiceRequest {
+  id: number;
+  venueId: number;
+  tableId: number;
+  tableCode?: string;
+  tableName?: string;
+  requestType: 'WAITER' | 'WATER_NAPKIN' | 'BILL_CASH' | string;
+  note: string;
+  status: 'PENDING' | 'RESOLVED';
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface OrderHistoryItem {
+  id: number;
+  venueId: number;
+  venueName: string;
+  tableName: string;
+  status: OrderStatus;
+  note: string;
+  cancelReason?: string;
+  totalAmount: number;
+  createdAt: string;
+  items: Array<{
+    id: number;
+    productId: number;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    lineTotal: number;
+    removedIngredients: string[];
+    addedExtras: ProductExtra[];
+  }>;
 }

@@ -239,17 +239,24 @@ router.post('/login', async (req, res) => {
 
 router.get('/me', requireAuth, async (req, res) => {
   try {
-    const cardsRes = await db.query(
-      `SELECT id, card_holder, card_brand, masked_pan, last4, expiry_month, expiry_year, created_at
-       FROM saved_payment_methods
-       WHERE user_id = $1
-       ORDER BY id DESC`,
-      [req.user.id]
-    );
+    const [cardsRes, favRes] = await Promise.all([
+      db.query(
+        `SELECT id, card_holder, card_brand, masked_pan, last4, expiry_month, expiry_year, created_at
+         FROM saved_payment_methods
+         WHERE user_id = $1
+         ORDER BY id DESC`,
+        [req.user.id]
+      ),
+      db.query(
+        'SELECT product_id FROM user_favorites WHERE user_id = $1 ORDER BY created_at DESC',
+        [req.user.id]
+      ),
+    ]);
 
     return res.json({
       user: formatUser(req.user),
       savedCards: cardsRes.rows,
+      favoriteIds: favRes.rows.map((r) => Number(r.product_id)),
     });
   } catch (err) {
     console.error('[Auth Me Error]', err);
@@ -285,10 +292,73 @@ router.put('/preferences', requireAuth, async (req, res) => {
   }
 });
 
+router.get('/favorites', requireAuth, async (req, res) => {
+  try {
+    const favRes = await db.query(
+      `SELECT p.id, p.venue_id, p.name, p.price, p.image_url, v.name AS venue_name
+       FROM user_favorites uf
+       JOIN products p ON p.id = uf.product_id
+       JOIN venues v ON v.id = p.venue_id
+       WHERE uf.user_id = $1
+       ORDER BY uf.created_at DESC`,
+      [req.user.id]
+    );
+    return res.json({
+      favoriteIds: favRes.rows.map((r) => Number(r.id)),
+      favorites: favRes.rows,
+    });
+  } catch (err) {
+    console.error('[Get Favorites Error]', err);
+    return res.status(500).json({ error: 'Favoriler alınamadı.' });
+  }
+});
+
+router.post('/favorites/:productId/toggle', requireAuth, async (req, res) => {
+  try {
+    const productId = Number(req.params.productId);
+    if (!Number.isFinite(productId) || productId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz ürün numarası.' });
+    }
+    const existing = await db.query(
+      'SELECT 1 FROM user_favorites WHERE user_id = $1 AND product_id = $2',
+      [req.user.id, productId]
+    );
+    let favorited = false;
+    if (existing.rows.length > 0) {
+      await db.query('DELETE FROM user_favorites WHERE user_id = $1 AND product_id = $2', [
+        req.user.id,
+        productId,
+      ]);
+      favorited = false;
+    } else {
+      await db.query(
+        'INSERT INTO user_favorites (user_id, product_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [req.user.id, productId]
+      );
+      favorited = true;
+    }
+    const favRes = await db.query(
+      'SELECT product_id FROM user_favorites WHERE user_id = $1 ORDER BY created_at DESC',
+      [req.user.id]
+    );
+    return res.json({
+      favorited,
+      favoriteIds: favRes.rows.map((r) => Number(r.product_id)),
+    });
+  } catch (err) {
+    console.error('[Toggle Favorite Error]', err);
+    return res.status(500).json({ error: 'Favori durumu güncellenemedi.' });
+  }
+});
+
 router.delete('/cards/:cardId', requireAuth, async (req, res) => {
   try {
+    const cardId = Number(req.params.cardId);
+    if (!Number.isFinite(cardId) || cardId <= 0) {
+      return res.status(400).json({ error: 'Geçersiz kart numarası.' });
+    }
     await db.query('DELETE FROM saved_payment_methods WHERE id = $1 AND user_id = $2', [
-      Number(req.params.cardId),
+      cardId,
       req.user.id,
     ]);
     return res.json({ success: true });

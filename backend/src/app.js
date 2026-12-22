@@ -60,6 +60,18 @@ function createApp() {
     res.status(404).json({ error: 'İstenen API uç noktası bulunamadı.' });
   });
 
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+      return res.status(400).json({ error: 'Geçersiz JSON veri formatı.' });
+    }
+    const status = Number(err?.status || err?.statusCode || 500);
+    console.error('[API Error]', err);
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: err?.message || 'Sunucuda beklenmeyen bir hata oluştu.',
+    });
+  });
+
   return app;
 }
 

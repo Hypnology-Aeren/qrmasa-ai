@@ -14,7 +14,13 @@ interface ChatState {
   resetChat: (venueName?: string) => void;
 }
 
-function createWelcomeMessage(venueName = 'Anadolu Bistro & Roastery'): ChatMessage {
+let msgSeq = 1;
+function nextMsgId(prefix: string): string {
+  msgSeq += 1;
+  return `${prefix}_${Date.now()}_${msgSeq}`;
+}
+
+function createWelcomeMessage(venueName = 'Menü'): ChatMessage {
   return {
     id: 'welcome-msg',
     sender: 'ai',
@@ -32,7 +38,7 @@ export const useChatStore = create<ChatState>((set) => ({
     if (!trimmed) return;
 
     const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
+      id: nextMsgId('u'),
       sender: 'user',
       text: trimmed,
       timestamp: new Date().toISOString(),
@@ -59,7 +65,7 @@ export const useChatStore = create<ChatState>((set) => ({
       });
 
       const aiMsg: ChatMessage = {
-        id: `a_${Date.now()}`,
+        id: nextMsgId('a'),
         sender: 'ai',
         text: res.reply,
         timestamp: new Date().toISOString(),
@@ -73,7 +79,7 @@ export const useChatStore = create<ChatState>((set) => ({
       }));
     } catch (err: any) {
       const errMsg: ChatMessage = {
-        id: `e_${Date.now()}`,
+        id: nextMsgId('e'),
         sender: 'ai',
         text: err.message || 'Şu anda yapay zeka servisine ulaşılamıyor. Lütfen tekrar deneyin.',
         timestamp: new Date().toISOString(),

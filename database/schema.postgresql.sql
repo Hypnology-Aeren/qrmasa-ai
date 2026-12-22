@@ -176,3 +176,36 @@ CREATE INDEX IF NOT EXISTS idx_orders_session ON orders(table_session_id);
 CREATE INDEX IF NOT EXISTS idx_orders_venue_status ON orders(venue_id, status);
 CREATE INDEX IF NOT EXISTS idx_payments_session ON payments(table_session_id);
 CREATE INDEX IF NOT EXISTS idx_venue_reviews_venue ON venue_reviews(venue_id, created_at DESC);
+
+-- ============================================================================
+-- Yeni Tablolar ve Güvenli Migrasyonlar (Garson Çağır, Favoriler, Paylaşım Kodu,
+-- İptal Nedeni, Bahşiş/Kupon, Yorum Moderasyonu)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS service_requests (
+  id SERIAL PRIMARY KEY,
+  venue_id INTEGER NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+  table_id INTEGER NOT NULL REFERENCES cafe_tables(id) ON DELETE CASCADE,
+  table_session_id INTEGER REFERENCES table_sessions(id) ON DELETE SET NULL,
+  request_type VARCHAR(40) NOT NULL DEFAULT 'WAITER',
+  note TEXT NOT NULL DEFAULT '',
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RESOLVED')),
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_service_requests_venue_status ON service_requests(venue_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_favorites (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, product_id)
+);
+
+ALTER TABLE table_sessions ADD COLUMN IF NOT EXISTS share_code VARCHAR(12);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_reason TEXT DEFAULT '';
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS tip_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS coupon_code VARCHAR(40) DEFAULT '';
+ALTER TABLE venue_reviews ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE;

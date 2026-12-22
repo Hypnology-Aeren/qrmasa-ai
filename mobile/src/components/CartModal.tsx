@@ -47,6 +47,11 @@ export const CartModal: React.FC<Props> = ({
   const totalAmount = getTotalAmount();
 
   useEffect(() => {
+    setSelectedTableId(null);
+    setAvailableTables([]);
+  }, [venue?.id]);
+
+  useEffect(() => {
     if (!visible || session || !venue?.id) return;
     let active = true;
     setLoadingTables(true);
@@ -54,8 +59,10 @@ export const CartModal: React.FC<Props> = ({
       .then((res) => {
         if (!active) return;
         setAvailableTables(res.tables || []);
-        if (res.tables && res.tables.length > 0 && !selectedTableId) {
-          setSelectedTableId(res.tables[0].id);
+        if (res.tables && res.tables.length > 0) {
+          setSelectedTableId((curr) =>
+            curr && res.tables.some((t) => t.id === curr) ? curr : res.tables[0].id
+          );
         }
       })
       .catch(() => {
@@ -117,10 +124,10 @@ export const CartModal: React.FC<Props> = ({
 
       setBillSummary(res.billSummary);
       clearCart();
-      await fetchMenu();
       setSubmitting(false);
       onClose();
       onOrderSuccess();
+      fetchMenu().catch(() => {});
     } catch (err: any) {
       setSubmitting(false);
       const msg = err.message || 'Sipariş oluşturulamadı.';

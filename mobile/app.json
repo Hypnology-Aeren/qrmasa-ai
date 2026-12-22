@@ -14,8 +14,9 @@
       }
     },
     "android": {
-      "permissions": ["CAMERA"],
-      "usesCleartextTraffic": true
+      "permissions": [
+        "CAMERA"
+      ]
     },
     "web": {
       "bundler": "metro"
@@ -24,11 +25,13 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Masadaki QR kodu okutarak menüye giriş yapabilmek için kameranıza erişim izni verin."
+          "cameraPermission": "Masadaki QR kodu okutarak menüye giriş yapabilmek için kameranıza erişim izni verin.",
+          "recordAudioAndroid": false
         }
       ],
       "expo-secure-store",
-      "expo-image-picker"
+      "expo-image-picker",
+      "expo-font"
     ]
   }
 }

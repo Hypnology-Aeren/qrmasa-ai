@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { SavedCard, User, UserRole } from '../types';
 import { apiRequest, loadSavedApiBaseUrl, setApiAuthToken } from '../services/api';
 import { deleteSecureItem, getSecureItem, setSecureItem } from '../utils/secureStorage';
+import { useCartStore } from './useCartStore';
+import { useSessionStore } from './useSessionStore';
+import { useChatStore } from './useChatStore';
 
 const LEGACY_TOKEN_KEY = 'qrmasa_jwt_token';
 const TOKEN_KEY = 'qrmasa_auth_token_v2';
@@ -16,6 +19,7 @@ interface AuthState {
   user: User | null;
   token: string | null;
   savedCards: SavedCard[];
+  favoriteIds: number[];
   isHydrated: boolean;
   isLoading: boolean;
   guestAllergies: string[];
@@ -48,6 +52,8 @@ interface AuthState {
   refreshProfile: () => Promise<void>;
   updateDietaryPreferences: (allergies: string[], dislikes: string[]) => Promise<void>;
   deleteCard: (cardId: number) => Promise<void>;
+  fetchFavorites: () => Promise<void>;
+  toggleFavorite: (productId: number) => Promise<boolean>;
 }
 
 async function persistSessionIfRequested(token: string, rememberMe?: boolean) {
@@ -64,6 +70,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   token: null,
   savedCards: [],
+  favoriteIds: [],
   isHydrated: false,
   isLoading: false,
   guestAllergies: [],
@@ -78,13 +85,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       if (storedToken) {
         setApiAuthToken(storedToken);
-        const me = await apiRequest<{ user: User; savedCards: SavedCard[] }>('/api/auth/me', {
+        const me = await apiRequest<{ user: User; savedCards: SavedCard[]; favoriteIds?: number[] }>('/api/auth/me', {
           token: storedToken,
         });
         set({
           token: storedToken,
           user: me.user,
           savedCards: me.savedCards || [],
+          favoriteIds: me.favoriteIds || [],
           isHydrated: true,
         });
         return;
@@ -160,14 +168,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await deleteSecureItem(TOKEN_KEY);
     await deleteSecureItem(REMEMBER_KEY);
     setApiAuthToken(null);
-    set({ user: null, token: null, savedCards: [] });
+    useCartStore.getState().clearCart();
+    useSessionStore.getState().leaveTable().catch(() => {});
+    useChatStore.getState().resetChat();
+    set({ user: null, token: null, savedCards: [], favoriteIds: [] });
   },
 
   refreshProfile: async () => {
     if (!get().token) return;
     try {
-      const me = await apiRequest<{ user: User; savedCards: SavedCard[] }>('/api/auth/me');
-      set({ user: me.user, savedCards: me.savedCards || [] });
+      const me = await apiRequest<{ user: User; savedCards: SavedCard[]; favoriteIds?: number[] }>('/api/auth/me');
+      set({ user: me.user, savedCards: me.savedCards || [], favoriteIds: me.favoriteIds || [] });
     } catch {
       // ignore transient error
     }
@@ -191,5 +202,27 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set((state) => ({
       savedCards: state.savedCards.filter((c) => c.id !== cardId),
     }));
+  },
+
+  fetchFavorites: async () => {
+    if (!get().token) {
+      set({ favoriteIds: [] });
+      return;
+    }
+    try {
+      const res = await apiRequest<{ favoriteIds: number[] }>('/api/auth/favorites');
+      set({ favoriteIds: res.favoriteIds || [] });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  toggleFavorite: async (productId) => {
+    const res = await apiRequest<{ favorited: boolean; favoriteIds: number[] }>(
+      `/api/auth/favorites/${productId}/toggle`,
+      { method: 'POST' }
+    );
+    set({ favoriteIds: res.favoriteIds || [] });
+    return Boolean(res.favorited);
   },
 }));

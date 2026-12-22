@@ -164,17 +164,70 @@ router.get('/:slugOrId', async (req, res) => {
  * Aynı masada açık bir oturum (table_session) varsa aynı masa hesabına bağlar,
  * böylece masadaki birden fazla kişi birlikte sipariş verip hesabı paylaşabilir.
  */
+const SHARE_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateShareCode(length = 6) {
+  let code = '';
+  for (let i = 0; i < length; i += 1) {
+    code += SHARE_CODE_CHARS[Math.floor(Math.random() * SHARE_CODE_CHARS.length)];
+  }
+  return code;
+}
+
 router.post('/enter', optionalAuth, async (req, res) => {
   try {
-    const { qrPayload, venueId, venueSlug, tableId, tableCode } = req.body || {};
+    const { qrPayload, venueId, venueSlug, tableId, tableCode, shareCode } = req.body || {};
 
     let tableRow = null;
     let venueRow = null;
+    let forcedSession = null;
 
-    if (qrPayload) {
+    if (shareCode) {
+      const normalizedCode = String(shareCode).trim().toUpperCase();
+      if (!normalizedCode) {
+        return res.status(400).json({ error: 'Lütfen geçerli bir masa paylaşım kodu giriniz.' });
+      }
+      const shareRes = await db.query(
+        `SELECT ts.*, t.table_code, t.table_name, t.capacity, t.qr_code_payload,
+                v.id AS v_id, v.slug AS venue_slug, v.name AS venue_name,
+                v.description AS venue_description, v.address AS venue_address,
+                v.cover_image AS venue_cover_image, v.is_open AS venue_is_open
+         FROM table_sessions ts
+         JOIN cafe_tables t ON t.id = ts.table_id
+         JOIN venues v ON v.id = ts.venue_id
+         WHERE UPPER(ts.share_code) = $1
+           AND ts.status IN ('OPEN', 'PARTIALLY_PAID')
+         ORDER BY ts.id DESC LIMIT 1`,
+        [normalizedCode]
+      );
+      if (shareRes.rows.length === 0) {
+        return res.status(404).json({
+          error: 'Bu masa kodu ile açık bir oturum bulunamadı. Kodu kontrol ediniz.',
+        });
+      }
+      const row = shareRes.rows[0];
+      if (row.venue_is_open === false) {
+        return res.status(403).json({ error: 'Bu işletme şu anda kapalı / hizmet dışı.' });
+      }
+      forcedSession = row;
+      tableRow = {
+        id: row.table_id,
+        venue_id: row.v_id,
+        venue_slug: row.venue_slug,
+        venue_name: row.venue_name,
+        venue_description: row.venue_description,
+        venue_address: row.venue_address,
+        venue_cover_image: row.venue_cover_image,
+        venue_is_open: row.venue_is_open,
+        table_code: row.table_code,
+        table_name: row.table_name,
+        capacity: row.capacity,
+        qr_code_payload: row.qr_code_payload,
+      };
+    } else if (qrPayload) {
       const directRes = await db.query(
         `SELECT t.*, v.slug AS venue_slug, v.name AS venue_name, v.description AS venue_description,
-                v.address AS venue_address, v.cover_image AS venue_cover_image
+                v.address AS venue_address, v.cover_image AS venue_cover_image, v.is_open AS venue_is_open
          FROM cafe_tables t
          JOIN venues v ON v.id = t.venue_id
          WHERE t.qr_code_payload = $1 AND t.is_active = TRUE`,
@@ -188,7 +241,7 @@ router.post('/enter', optionalAuth, async (req, res) => {
         if (parsed && parsed.venueSlug && parsed.tableCode) {
           const parsedRes = await db.query(
             `SELECT t.*, v.slug AS venue_slug, v.name AS venue_name, v.description AS venue_description,
-                    v.address AS venue_address, v.cover_image AS venue_cover_image
+                    v.address AS venue_address, v.cover_image AS venue_cover_image, v.is_open AS venue_is_open
              FROM cafe_tables t
              JOIN venues v ON v.id = t.venue_id
              WHERE LOWER(v.slug) = LOWER($1) AND UPPER(t.table_code) = UPPER($2) AND t.is_active = TRUE`,
@@ -216,24 +269,31 @@ router.post('/enter', optionalAuth, async (req, res) => {
       // Mobil uygulama üzerinden işletme ve masa seçimiyle giriş
       if (!tableId && !(tableCode && (venueId || venueSlug))) {
         return res.status(400).json({
-          error: 'Giriş için QR kod veya işletme ve masa seçimi gereklidir.',
+          error: 'Giriş için QR kod, masa paylaşım kodu veya işletme ve masa seçimi gereklidir.',
         });
       }
 
       if (tableId) {
+        const parsedTableId = Number(tableId);
+        if (!Number.isFinite(parsedTableId) || parsedTableId <= 0) {
+          return res.status(400).json({ error: 'Geçersiz masa numarası.' });
+        }
         const tRes = await db.query(
           `SELECT t.*, v.slug AS venue_slug, v.name AS venue_name, v.description AS venue_description,
-                  v.address AS venue_address, v.cover_image AS venue_cover_image
+                  v.address AS venue_address, v.cover_image AS venue_cover_image, v.is_open AS venue_is_open
            FROM cafe_tables t
            JOIN venues v ON v.id = t.venue_id
            WHERE t.id = $1 AND t.is_active = TRUE`,
-          [Number(tableId)]
+          [parsedTableId]
         );
         tableRow = tRes.rows[0] || null;
+        if (tableRow && venueId && Number(venueId) !== Number(tableRow.venue_id)) {
+          return res.status(400).json({ error: 'Seçilen masa bu işletmeye ait değildir.' });
+        }
       } else {
         const tRes = await db.query(
           `SELECT t.*, v.slug AS venue_slug, v.name AS venue_name, v.description AS venue_description,
-                  v.address AS venue_address, v.cover_image AS venue_cover_image
+                  v.address AS venue_address, v.cover_image AS venue_cover_image, v.is_open AS venue_is_open
            FROM cafe_tables t
            JOIN venues v ON v.id = t.venue_id
            WHERE (${venueId ? 'v.id = $1' : 'LOWER(v.slug) = LOWER($1)'})
@@ -249,6 +309,10 @@ router.post('/enter', optionalAuth, async (req, res) => {
       }
     }
 
+    if (tableRow.venue_is_open === false) {
+      return res.status(403).json({ error: 'Bu işletme şu anda kapalı / hizmet dışı.' });
+    }
+
     venueRow = {
       id: tableRow.venue_id,
       slug: tableRow.venue_slug,
@@ -256,32 +320,45 @@ router.post('/enter', optionalAuth, async (req, res) => {
       description: tableRow.venue_description,
       address: tableRow.venue_address,
       coverImage: tableRow.venue_cover_image,
+      isOpen: tableRow.venue_is_open !== false,
     };
 
     // Masada açık oturum var mı kontrol et
-    const activeSessionRes = await db.query(
-      `SELECT * FROM table_sessions
-       WHERE table_id = $1 AND status IN ('OPEN', 'PARTIALLY_PAID')
-       ORDER BY id DESC LIMIT 1`,
-      [tableRow.id]
-    );
+    let session = forcedSession;
+    if (!session) {
+      const activeSessionRes = await db.query(
+        `SELECT * FROM table_sessions
+         WHERE table_id = $1 AND status IN ('OPEN', 'PARTIALLY_PAID')
+         ORDER BY id DESC LIMIT 1`,
+        [tableRow.id]
+      );
+      session = activeSessionRes.rows[0] || null;
+    }
 
-    let session = activeSessionRes.rows[0];
     if (!session) {
       const token = generateSecureToken('masa');
+      const newShareCode = generateShareCode(6);
       const createRes = await db.query(
-        `INSERT INTO table_sessions (venue_id, table_id, session_token, status, opened_by_user_id)
-         VALUES ($1, $2, $3, 'OPEN', $4)
+        `INSERT INTO table_sessions (venue_id, table_id, session_token, share_code, status, opened_by_user_id)
+         VALUES ($1, $2, $3, $4, 'OPEN', $5)
          RETURNING *`,
-        [venueRow.id, tableRow.id, token, req.user ? req.user.id : null]
+        [venueRow.id, tableRow.id, token, newShareCode, req.user ? req.user.id : null]
       );
       session = createRes.rows[0];
+    } else if (!session.share_code) {
+      const backfilledCode = generateShareCode(6);
+      await db.query('UPDATE table_sessions SET share_code = $1 WHERE id = $2', [
+        backfilledCode,
+        session.id,
+      ]);
+      session.share_code = backfilledCode;
     }
 
     return res.json({
       session: {
         id: session.id,
         sessionToken: session.session_token,
+        shareCode: session.share_code,
         status: session.status,
         createdAt: session.created_at,
       },
@@ -393,14 +470,19 @@ router.get('/:venueId/menu', async (req, res) => {
   }
 });
 
-async function getVenueReviewsData(venueId = null) {
+async function getVenueReviewsData(venueId = null, options = {}) {
+  const { includeHidden = false } = options;
   const hasVenueFilter = venueId !== null && venueId !== undefined && Number.isFinite(Number(venueId));
   const params = hasVenueFilter ? [Number(venueId)] : [];
-  const whereClause = hasVenueFilter ? 'WHERE r.venue_id = $1' : '';
+  const clauses = [];
+  if (hasVenueFilter) clauses.push('r.venue_id = $1');
+  if (!includeHidden) clauses.push('COALESCE(r.is_hidden, FALSE) = FALSE');
+  const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
   const [reviewsRes, statsRes] = await Promise.all([
     db.query(
       `SELECT r.id, r.venue_id, r.customer_name, r.rating, r.comment, r.created_at,
+              COALESCE(r.is_hidden, FALSE) AS is_hidden,
               v.name AS venue_name
        FROM venue_reviews r
        JOIN venues v ON v.id = r.venue_id
@@ -444,6 +526,7 @@ async function getVenueReviewsData(venueId = null) {
       customerName: r.customer_name,
       rating: Number(r.rating),
       comment: r.comment,
+      isHidden: Boolean(r.is_hidden),
       createdAt: r.created_at,
     })),
   };

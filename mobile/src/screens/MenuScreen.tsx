@@ -17,10 +17,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Product, USER_ROLE_LABELS } from '../types';
+import { apiRequest } from '../services/api';
 import { useSessionStore } from '../store/useSessionStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { showAppDialog, showErrorDialog } from '../store/useDialogStore';
 import { AnimatedFoodLoader } from '../components/AnimatedFoodLoader';
-import { TableQrModal } from '../components/TableQrModal';
 import { colors, hitSlop, iconSize, radius, spacing, typography } from '../theme/tokens';
 
 interface Props {
@@ -33,6 +34,7 @@ interface Props {
 
 const QUICK_FILTERS = [
   { id: 'ALL', label: 'Tümü' },
+  { id: 'FAVORITES', label: 'Favoriler' },
   { id: 'POPULAR', label: 'Popüler' },
   { id: 'CHICKEN', label: 'Tavuklu' },
   { id: 'MILD', label: 'Acısız' },
@@ -51,6 +53,7 @@ export const MenuScreen: React.FC<Props> = ({
   backHandlerRef,
 }) => {
   const {
+    session,
     venue,
     table,
     categories,
@@ -60,7 +63,7 @@ export const MenuScreen: React.FC<Props> = ({
     fetchMenu,
     leaveTable,
   } = useSessionStore();
-  const { user } = useAuthStore();
+  const { user, favoriteIds, toggleFavorite } = useAuthStore();
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
   const [quickFilter, setQuickFilter] = useState('ALL');
@@ -70,7 +73,6 @@ export const MenuScreen: React.FC<Props> = ({
   const [prevShowcaseIdx, setPrevShowcaseIdx] = useState(0);
   const [showFloatingBar, setShowFloatingBar] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
-  const [showTableQr, setShowTableQr] = useState(false);
 
   const scrollY = useRef(new Animated.Value(0)).current;
   const popScrollX = useRef(new Animated.Value(0)).current;
@@ -93,6 +95,7 @@ export const MenuScreen: React.FC<Props> = ({
         if (!haystack.includes(q)) return false;
       }
 
+      if (quickFilter === 'FAVORITES' && !favoriteIds.includes(p.id)) return false;
       if (quickFilter === 'POPULAR' && !p.isPopular) return false;
       if (quickFilter === 'CHICKEN' && !p.dietaryTags.includes('tavuklu')) return false;
       if (quickFilter === 'MILD' && p.spiceLevel > 0) return false;
@@ -101,7 +104,7 @@ export const MenuScreen: React.FC<Props> = ({
 
       return true;
     });
-  }, [products, selectedCategoryId, searchQuery, quickFilter]);
+  }, [products, selectedCategoryId, searchQuery, quickFilter, favoriteIds]);
 
   const showcaseDishes = useMemo(() => {
     const withImages = filteredProducts.filter((p) => Boolean(p.imageUrl));
@@ -225,10 +228,6 @@ export const MenuScreen: React.FC<Props> = ({
   useEffect(() => {
     if (!backHandlerRef) return;
     backHandlerRef.current = () => {
-      if (showTableQr) {
-        setShowTableQr(false);
-        return true;
-      }
       if (searchQuery.trim() || selectedCategoryId !== null || quickFilter !== 'ALL') {
         resetFilters();
         return true;
@@ -238,7 +237,7 @@ export const MenuScreen: React.FC<Props> = ({
     return () => {
       if (backHandlerRef) backHandlerRef.current = null;
     };
-  }, [backHandlerRef, showTableQr, searchQuery, selectedCategoryId, quickFilter]);
+  }, [backHandlerRef, searchQuery, selectedCategoryId, quickFilter]);
 
   const activeDish = showcaseDishes[activeShowcaseIdx % Math.max(1, showcaseDishes.length)] || null;
   const prevDish = showcaseDishes[prevShowcaseIdx % Math.max(1, showcaseDishes.length)] || activeDish;
@@ -341,14 +340,56 @@ export const MenuScreen: React.FC<Props> = ({
             </Text>
             {table ? (
               <>
+                {session?.shareCode ? (
+                  <Pressable
+                    onPress={() =>
+                      showAppDialog({
+                        variant: 'info',
+                        title: 'Masa paylaşım kodu',
+                        lines: [
+                          `Kod: ${session.shareCode}`,
+                          'Aynı masadaki arkadaşlarınız bu kodu giriş ekranında yazarak ortak hesaba katılabilir.',
+                        ],
+                      })
+                    }
+                    hitSlop={hitSlop}
+                    style={({ pressed }) => [styles.leaveBtn, pressed && styles.pressedSoft]}
+                  >
+                    <Text style={[styles.leaveText, { textDecorationLine: 'none' }]}>
+                      Kod: {session.shareCode}
+                    </Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
-                  onPress={() => setShowTableQr(true)}
+                  onPress={() => {
+                    if (!session?.sessionToken) return;
+                    showAppDialog({
+                      variant: 'info',
+                      title: 'Garson çağır',
+                      lines: ['Masaya garson yönlendirilsin mi?'],
+                      cancelLabel: 'Vazgeç',
+                      confirmLabel: 'Çağır',
+                      onConfirm: async () => {
+                        try {
+                          await apiRequest('/api/orders/service-request', {
+                            method: 'POST',
+                            body: { sessionToken: session.sessionToken, requestType: 'WAITER' },
+                          });
+                          showAppDialog({
+                            variant: 'success',
+                            title: 'Çağrı iletildi',
+                            lines: ['Garson çağrınız restorana iletildi.'],
+                          });
+                        } catch (err: any) {
+                          showErrorDialog('Çağrı gönderilemedi', err?.message || 'Lütfen tekrar deneyin.');
+                        }
+                      },
+                    });
+                  }}
                   hitSlop={hitSlop}
-                  style={({ pressed }) => [styles.tableQrLinkBtn, pressed && styles.pressedSoft]}
-                  accessibilityLabel="Masa QR kodunu göster"
+                  style={({ pressed }) => [styles.leaveBtn, pressed && styles.pressedSoft]}
                 >
-                  <Ionicons name="qr-code-outline" size={iconSize.sm} color={colors.accent} />
-                  <Text style={styles.tableQrLinkText}>Masa QR</Text>
+                  <Text style={[styles.leaveText, { textDecorationLine: 'none' }]}>Garson</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => leaveTable()}
@@ -766,14 +807,32 @@ export const MenuScreen: React.FC<Props> = ({
 
                     <View style={styles.prodBottom}>
                       <Text style={styles.prodPrice}>{product.price.toFixed(0)} ₺</Text>
-                      <Text
-                        style={[
-                          styles.customizeLink,
-                          !product.isAvailable && styles.customizeSoldOut,
-                        ]}
-                      >
-                        {product.isAvailable ? 'Özelleştir' : 'Tükendi'}
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+                        {user ? (
+                          <Pressable
+                            hitSlop={hitSlop}
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              toggleFavorite(product.id).catch(() => {});
+                            }}
+                            accessibilityLabel="Favorilere ekle"
+                          >
+                            <Ionicons
+                              name={favoriteIds.includes(product.id) ? 'heart' : 'heart-outline'}
+                              size={iconSize.md}
+                              color={favoriteIds.includes(product.id) ? colors.danger : colors.textMuted}
+                            />
+                          </Pressable>
+                        ) : null}
+                        <Text
+                          style={[
+                            styles.customizeLink,
+                            !product.isAvailable && styles.customizeSoldOut,
+                          ]}
+                        >
+                          {product.isAvailable ? 'Özelleştir' : 'Tükendi'}
+                        </Text>
+                      </View>
                     </View>
                   </View>
 
@@ -788,17 +847,6 @@ export const MenuScreen: React.FC<Props> = ({
 
         <View style={{ height: 88 }} />
       </Animated.ScrollView>
-
-      {table && venue ? (
-        <TableQrModal
-          visible={showTableQr}
-          venue={venue}
-          tables={[table]}
-          selectedTable={table}
-          onSelectTable={() => {}}
-          onClose={() => setShowTableQr(false)}
-        />
-      ) : null}
     </View>
   );
 };
@@ -877,20 +925,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.textSecondary,
     flexShrink: 1,
-  },
-  tableQrLinkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radius.sm,
-    backgroundColor: colors.accentSoft,
-  },
-  tableQrLinkText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.accentText,
   },
   leaveBtn: {
     minHeight: 28,

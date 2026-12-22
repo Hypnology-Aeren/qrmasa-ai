@@ -397,7 +397,7 @@ export const AuthScreen: React.FC<Props> = ({
           </Pressable>
         </View>
 
-        {mode === 'LOGIN' && (
+        {__DEV__ && mode === 'LOGIN' && (
           <View style={styles.helperBox}>
             <Text style={styles.helperTitle}>Tek dokunuşla hızlı giriş</Text>
             <View style={styles.helperStack}>

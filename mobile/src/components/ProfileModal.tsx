@@ -10,8 +10,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthStore } from '../store/useAuthStore';
+import { useCartStore } from '../store/useCartStore';
+import { useSessionStore } from '../store/useSessionStore';
+import { showAppDialog } from '../store/useDialogStore';
 import { apiRequest } from '../services/api';
-import { Venue, VenueReview, VenueReviewSummary } from '../types';
+import { OrderHistoryItem, Venue, VenueReview, VenueReviewSummary } from '../types';
 import { colors, hitSlop, iconSize, radius, spacing, typography } from '../theme/tokens';
 
 interface Props {
@@ -42,6 +45,8 @@ export const ProfileModal: React.FC<Props> = ({ visible, onClose, onOpenAuth }) 
   const [reviewsError, setReviewsError] = useState<string | null>(null);
   const [venues, setVenues] = useState<Venue[]>([]);
   const [selectedVenueFilter, setSelectedVenueFilter] = useState<number | 'ALL'>('ALL');
+  const [orderHistory, setOrderHistory] = useState<OrderHistoryItem[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [dialogState, setDialogState] = useState<{
     title: string;
     lines: string[];
@@ -84,6 +89,15 @@ export const ProfileModal: React.FC<Props> = ({ visible, onClose, onOpenAuth }) 
       setSelectedDislikes(guestDislikes);
     }
   }, [user, guestAllergies, guestDislikes, visible]);
+
+  useEffect(() => {
+    if (!visible || !user || isBusinessAccount) return;
+    setLoadingHistory(true);
+    apiRequest<{ orders: OrderHistoryItem[] }>('/api/orders/my-history')
+      .then((res) => setOrderHistory(res.orders || []))
+      .catch(() => setOrderHistory([]))
+      .finally(() => setLoadingHistory(false));
+  }, [visible, user, isBusinessAccount]);
 
   useEffect(() => {
     if (!visible || !isBusinessAccount) return;
@@ -490,7 +504,29 @@ export const ProfileModal: React.FC<Props> = ({ visible, onClose, onOpenAuth }) 
                             </Text>
                           </View>
                           <Pressable
-                            onPress={() => deleteCard(card.id)}
+                            onPress={() => {
+                              showAppDialog({
+                                variant: 'warning',
+                                confirmTone: 'danger',
+                                title: 'Kartı sil',
+                                lines: [
+                                  `${card.masked_pan} numaralı kayıtlı kartı silmek istediğinize emin misiniz?`,
+                                ],
+                                cancelLabel: 'Vazgeç',
+                                confirmLabel: 'Sil',
+                                onConfirm: async () => {
+                                  try {
+                                    await deleteCard(card.id);
+                                  } catch (err: any) {
+                                    setDialogState({
+                                      title: 'Kart silinemedi',
+                                      lines: [err?.message || 'Lütfen tekrar deneyin.'],
+                                      isError: true,
+                                    });
+                                  }
+                                },
+                              });
+                            }}
                             style={({ pressed }) => [styles.deleteCardBtn, pressed && styles.pressedSoft]}
                             accessibilityLabel="Kartı sil"
                           >
@@ -498,6 +534,78 @@ export const ProfileModal: React.FC<Props> = ({ visible, onClose, onOpenAuth }) 
                           </Pressable>
                         </View>
                       ))
+                    )}
+
+                    <View style={{ height: 1, backgroundColor: colors.borderSubtle, marginVertical: spacing.lg }} />
+                    <Text style={styles.sectionTitle}>Geçmiş siparişlerim</Text>
+                    {loadingHistory ? (
+                      <ActivityIndicator size="small" color={colors.accent} />
+                    ) : orderHistory.length === 0 ? (
+                      <Text style={styles.mutedText}>Henüz geçmiş siparişiniz bulunmuyor.</Text>
+                    ) : (
+                      orderHistory.map((ord) => {
+                        const sessionState = useSessionStore.getState();
+                        const canReorder = sessionState.venue?.id === ord.venueId && ord.items.length > 0;
+                        return (
+                          <View key={ord.id} style={styles.cardRow}>
+                            <View style={styles.cardInfoCol}>
+                              <Text style={styles.cardTitle}>
+                                {ord.venueName} — {ord.totalAmount.toFixed(0)} ₺
+                              </Text>
+                              <Text style={styles.cardSub}>
+                                {ord.items.map((i) => `${i.quantity}x ${i.productName}`).join(', ')}
+                              </Text>
+                              {ord.cancelReason ? (
+                                <Text style={[styles.cardSub, { color: colors.danger }]}>
+                                  İptal nedeni: {ord.cancelReason}
+                                </Text>
+                              ) : null}
+                            </View>
+                            {canReorder ? (
+                              <Pressable
+                                style={({ pressed }) => [
+                                  {
+                                    backgroundColor: colors.accentSoft,
+                                    paddingHorizontal: spacing.sm,
+                                    paddingVertical: 6,
+                                    borderRadius: radius.sm,
+                                  },
+                                  pressed && styles.pressedSoft,
+                                ]}
+                                onPress={() => {
+                                  const prodMap = new Map(sessionState.products.map((p) => [p.id, p]));
+                                  let added = 0;
+                                  for (const it of ord.items) {
+                                    const prod = prodMap.get(it.productId);
+                                    if (prod && prod.isAvailable) {
+                                      useCartStore.getState().addItem({
+                                        product: prod,
+                                        quantity: it.quantity,
+                                        removedIngredients: it.removedIngredients || [],
+                                        addedExtras: it.addedExtras || [],
+                                        itemNote: '',
+                                      });
+                                      added += 1;
+                                    }
+                                  }
+                                  if (added > 0) {
+                                    onClose();
+                                    showAppDialog({
+                                      variant: 'success',
+                                      title: 'Sepete eklendi',
+                                      lines: [`${added} ürün tekrar sepetinize eklendi.`],
+                                    });
+                                  }
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.accentText }}>
+                                  Tekrar
+                                </Text>
+                              </Pressable>
+                            ) : null}
+                          </View>
+                        );
+                      })
                     )}
                   </>
                 )}

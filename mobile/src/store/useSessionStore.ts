@@ -17,8 +17,9 @@ interface SessionState {
   browseVenue: (venue: Venue) => Promise<void>;
   enterWithQr: (qrPayload: string) => Promise<void>;
   enterWithTable: (venueId: number, tableId: number) => Promise<void>;
+  enterWithShareCode: (shareCode: string) => Promise<void>;
   fetchMenu: (venueId?: number) => Promise<void>;
-  fetchBillAndOrders: () => Promise<void>;
+  fetchBillAndOrders: (silent?: boolean) => Promise<void>;
   setBillSummary: (bill: BillSummary) => void;
   leaveTable: () => Promise<void>;
 }
@@ -38,8 +39,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const prevVenueId = get().venue?.id;
     const prevToken = get().session?.sessionToken;
 
-    if (prevVenueId && prevVenueId !== venue.id) {
-      useCartStore.getState().clearCart();
+    if (!prevVenueId || prevVenueId !== venue.id) {
+      if (prevVenueId && prevVenueId !== venue.id) {
+        useCartStore.getState().clearCart();
+      }
       useChatStore.getState().resetChat(venue.name);
     }
 
@@ -71,8 +74,37 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       body: { qrPayload },
     });
 
-    if (prevVenueId && prevVenueId !== res.venue.id) {
-      useCartStore.getState().clearCart();
+    if (!prevVenueId || prevVenueId !== res.venue.id) {
+      if (prevVenueId && prevVenueId !== res.venue.id) {
+        useCartStore.getState().clearCart();
+      }
+      useChatStore.getState().resetChat(res.venue.name);
+    }
+
+    set({
+      session: res.session,
+      venue: res.venue,
+      table: res.table,
+    });
+
+    await Promise.all([get().fetchMenu(res.venue.id), get().fetchBillAndOrders()]);
+  },
+
+  enterWithShareCode: async (shareCode) => {
+    const prevVenueId = get().venue?.id;
+    const res = await apiRequest<{
+      session: TableSession;
+      venue: Venue;
+      table: CafeTable;
+    }>('/api/venues/enter', {
+      method: 'POST',
+      body: { shareCode: shareCode.trim().toUpperCase() },
+    });
+
+    if (!prevVenueId || prevVenueId !== res.venue.id) {
+      if (prevVenueId && prevVenueId !== res.venue.id) {
+        useCartStore.getState().clearCart();
+      }
       useChatStore.getState().resetChat(res.venue.name);
     }
 
@@ -96,8 +128,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       body: { venueId, tableId },
     });
 
-    if (prevVenueId && prevVenueId !== res.venue.id) {
-      useCartStore.getState().clearCart();
+    if (!prevVenueId || prevVenueId !== res.venue.id) {
+      if (prevVenueId && prevVenueId !== res.venue.id) {
+        useCartStore.getState().clearCart();
+      }
       useChatStore.getState().resetChat(res.venue.name);
     }
 
@@ -133,15 +167,20 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
   },
 
-  fetchBillAndOrders: async () => {
+  fetchBillAndOrders: async (silent = false) => {
     const token = get().session?.sessionToken;
     if (!token) return;
-    set({ isLoadingBill: true });
+    if (!silent) {
+      set({ isLoadingBill: true });
+    }
     try {
       const bill = await apiRequest<BillSummary>(`/api/orders/session/${token}`);
+      if (get().session?.sessionToken !== token) return;
       set({ billSummary: bill, isLoadingBill: false });
     } catch {
-      set({ isLoadingBill: false });
+      if (!silent) {
+        set({ isLoadingBill: false });
+      }
     }
   },
 
@@ -150,6 +189,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   leaveTable: async () => {
     const prevToken = get().session?.sessionToken;
     useCartStore.getState().clearCart();
+    useChatStore.getState().resetChat();
     set({
       session: null,
       venue: null,

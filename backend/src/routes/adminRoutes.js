@@ -11,9 +11,16 @@ router.use(requireAdmin);
 
 function resolveVenueId(req, rawVenueId) {
   if (req.user && req.user.role === 'RESTAURANT') {
-    return Number(req.user.managed_venue_id || 1);
+    const managed = Number(req.user.managed_venue_id);
+    if (!Number.isFinite(managed) || managed <= 0) {
+      const err = new Error('Bu restoran hesabına atanmış bir işletme bulunamadı.');
+      err.status = 403;
+      throw err;
+    }
+    return managed;
   }
-  return Number(rawVenueId || 1);
+  const parsed = Number(rawVenueId || 1);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
 function assertVenueOwnership(req, resourceVenueId) {
@@ -32,47 +39,83 @@ router.get('/dashboard', async (req, res) => {
   try {
     const venueId = resolveVenueId(req, req.query.venueId);
 
-    const [ordersStats, paymentStats, productsCountRes, activeSessionsRes, topProductsRes] =
-      await Promise.all([
-        db.query(
-          `SELECT
-            COUNT(*)::int AS total_orders,
-            COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending_orders,
-            COUNT(*) FILTER (WHERE status = 'PREPARING')::int AS preparing_orders,
-            COUNT(*) FILTER (WHERE status = 'READY')::int AS ready_orders,
-            COUNT(*) FILTER (WHERE status = 'SERVED')::int AS served_orders
-           FROM orders
-           WHERE venue_id = $1`,
-          [venueId]
-        ),
-        db.query(
-          `SELECT COALESCE(SUM(p.amount), 0) AS total_revenue
-           FROM payments p
-           JOIN table_sessions ts ON ts.id = p.table_session_id
-           WHERE ts.venue_id = $1 AND p.status = 'SUCCESS'`,
-          [venueId]
-        ),
-        db.query(
-          `SELECT COUNT(*)::int AS total_products
-           FROM products
-           WHERE venue_id = $1 AND is_available = TRUE`,
-          [venueId]
-        ),
-        db.query(
-          `SELECT COUNT(*)::int AS active_tables
-           FROM table_sessions
-           WHERE venue_id = $1 AND status IN ('OPEN', 'PARTIALLY_PAID')`,
-          [venueId]
-        ),
-        db.query(
-          `SELECT id, name, price, order_count, is_popular
-           FROM products
-           WHERE venue_id = $1
-           ORDER BY order_count DESC
-           LIMIT 5`,
-          [venueId]
-        ),
-      ]);
+    const [
+      ordersStats,
+      paymentStats,
+      periodRevenueRes,
+      periodOrdersRes,
+      productsCountRes,
+      activeSessionsRes,
+      topProductsRes,
+    ] = await Promise.all([
+      db.query(
+        `SELECT
+          COUNT(*)::int AS total_orders,
+          COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending_orders,
+          COUNT(*) FILTER (WHERE status = 'PREPARING')::int AS preparing_orders,
+          COUNT(*) FILTER (WHERE status = 'READY')::int AS ready_orders,
+          COUNT(*) FILTER (WHERE status = 'SERVED')::int AS served_orders
+         FROM orders
+         WHERE venue_id = $1`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT COALESCE(SUM(p.amount), 0) AS total_revenue
+         FROM payments p
+         JOIN table_sessions ts ON ts.id = p.table_session_id
+         WHERE ts.venue_id = $1 AND p.status = 'SUCCESS'`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT
+          COALESCE(SUM(p.amount) FILTER (WHERE COALESCE(p.completed_at, p.created_at) >= CURRENT_DATE), 0) AS day_rev,
+          COALESCE(SUM(p.amount) FILTER (WHERE COALESCE(p.completed_at, p.created_at) >= NOW() - INTERVAL '7 days'), 0) AS week_rev,
+          COALESCE(SUM(p.amount) FILTER (WHERE COALESCE(p.completed_at, p.created_at) >= NOW() - INTERVAL '30 days'), 0) AS month_rev,
+          COALESCE(SUM(p.amount), 0) AS all_rev
+         FROM payments p
+         JOIN table_sessions ts ON ts.id = p.table_session_id
+         WHERE ts.venue_id = $1 AND p.status = 'SUCCESS'`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT
+          COUNT(*) FILTER (WHERE status <> 'CANCELLED' AND created_at >= CURRENT_DATE)::int AS day_ord,
+          COUNT(*) FILTER (WHERE status <> 'CANCELLED' AND created_at >= NOW() - INTERVAL '7 days')::int AS week_ord,
+          COUNT(*) FILTER (WHERE status <> 'CANCELLED' AND created_at >= NOW() - INTERVAL '30 days')::int AS month_ord,
+          COUNT(*) FILTER (WHERE status <> 'CANCELLED')::int AS all_ord
+         FROM orders
+         WHERE venue_id = $1`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT COUNT(*)::int AS total_products
+         FROM products
+         WHERE venue_id = $1 AND is_available = TRUE`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT COUNT(*)::int AS active_tables
+         FROM table_sessions
+         WHERE venue_id = $1 AND status IN ('OPEN', 'PARTIALLY_PAID')`,
+        [venueId]
+      ),
+      db.query(
+        `SELECT p.id, p.name, p.price, p.order_count, p.is_popular,
+                COALESCE(SUM(oi.quantity), 0)::int AS sold_qty,
+                COALESCE(SUM(oi.line_total), 0) AS sold_revenue
+         FROM products p
+         LEFT JOIN order_items oi ON oi.product_id = p.id
+         LEFT JOIN orders o ON o.id = oi.order_id AND o.status <> 'CANCELLED'
+         WHERE p.venue_id = $1
+         GROUP BY p.id
+         ORDER BY sold_qty DESC, p.order_count DESC
+         LIMIT 5`,
+        [venueId]
+      ),
+    ]);
+
+    const pr = periodRevenueRes.rows[0] || {};
+    const po = periodOrdersRes.rows[0] || {};
 
     return res.json({
       stats: {
@@ -80,11 +123,21 @@ router.get('/dashboard', async (req, res) => {
         totalRevenue: Number(paymentStats.rows[0]?.total_revenue || 0),
         totalProducts: Number(productsCountRes.rows[0]?.total_products || 0),
         activeTables: Number(activeSessionsRes.rows[0]?.active_tables || 0),
+        periodStats: {
+          day: { revenue: Number(pr.day_rev || 0), orders: Number(po.day_ord || 0) },
+          week: { revenue: Number(pr.week_rev || 0), orders: Number(po.week_ord || 0) },
+          month: { revenue: Number(pr.month_rev || 0), orders: Number(po.month_ord || 0) },
+          all: { revenue: Number(pr.all_rev || 0), orders: Number(po.all_ord || 0) },
+        },
       },
       topProducts: topProductsRes.rows.map((p) => ({
         ...p,
+        productId: p.id,
+        productName: p.name,
         price: Number(p.price),
         orderCount: Number(p.order_count),
+        totalQty: Number(p.sold_qty || p.order_count || 0),
+        totalRevenue: Number(p.sold_revenue || 0),
       })),
     });
   } catch (err) {
@@ -292,7 +345,18 @@ router.patch('/orders/:orderId/status', async (req, res) => {
       const current = currentRes.rows[0];
       assertVenueOwnership(req, current.venue_id);
 
-      // Sipariş iptal ediliyorsa ödeme kontrolü yap ve ürün stoklarını geri iade et
+      if (current.status === 'CANCELLED' && status !== 'CANCELLED') {
+        const err = new Error('İptal edilmiş sipariş tekrar aktif edilemez.');
+        err.status = 400;
+        throw err;
+      }
+
+      const cancelReason =
+        status === 'CANCELLED'
+          ? String(req.body?.cancelReason || 'Restoran tarafından iptal edildi').trim().slice(0, 200)
+          : current.cancel_reason || '';
+
+      // Sipariş iptal ediliyorsa ödeme kontrolü yap ve ürün sayaçlarını geri al
       if (status === 'CANCELLED' && current.status !== 'CANCELLED') {
         const itemsRes = await tx.query('SELECT * FROM order_items WHERE order_id = $1', [orderId]);
         const hasPaidItem = itemsRes.rows.some((it) => Boolean(it.is_paid));
@@ -329,10 +393,10 @@ router.patch('/orders/:orderId/status', async (req, res) => {
 
       const upRes = await tx.query(
         `UPDATE orders
-         SET status = $1, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2
+         SET status = $1, cancel_reason = $2, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3
          RETURNING *`,
-        [status, orderId]
+        [status, cancelReason, orderId]
       );
 
       if (status === 'CANCELLED') {
@@ -592,6 +656,17 @@ router.post('/products', async (req, res) => {
     if (!categoryId || !name || price === undefined) {
       return res.status(400).json({ error: 'Kategori, ürün adı ve fiyat zorunludur.' });
     }
+    const parsedPrice = Number(price);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      return res.status(400).json({ error: 'Geçerli ve 0 veya üzeri bir fiyat giriniz.' });
+    }
+    const catCheck = await db.query(
+      'SELECT id FROM categories WHERE id = $1 AND venue_id = $2',
+      [Number(categoryId), Number(venueId)]
+    );
+    if (catCheck.rows.length === 0) {
+      return res.status(400).json({ error: 'Seçilen kategori bu işletmeye ait değil.' });
+    }
 
     const insertRes = await db.query(
       `INSERT INTO products (
@@ -608,7 +683,7 @@ router.post('/products', async (req, res) => {
         Number(categoryId),
         String(name).trim(),
         String(description || name).trim(),
-        Number(price),
+        parsedPrice,
         String(imageUrl || ''),
         Math.max(0, Number(stock)),
         Boolean(isAvailable),
@@ -655,6 +730,22 @@ router.put('/products/:productId', async (req, res) => {
       ingredients,
       optionalExtras,
     } = req.body || {};
+
+    if (price !== undefined) {
+      const parsedPrice = Number(price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return res.status(400).json({ error: 'Geçerli ve 0 veya üzeri bir fiyat giriniz.' });
+      }
+    }
+    if (categoryId !== undefined) {
+      const catCheck = await db.query(
+        'SELECT id FROM categories WHERE id = $1 AND venue_id = $2',
+        [Number(categoryId), Number(existingRes.rows[0].venue_id)]
+      );
+      if (catCheck.rows.length === 0) {
+        return res.status(400).json({ error: 'Seçilen kategori bu işletmeye ait değil.' });
+      }
+    }
 
     const updateRes = await db.query(
       `UPDATE products
@@ -713,6 +804,13 @@ router.patch('/products/:productId/stock', async (req, res) => {
     }
     assertVenueOwnership(req, existingRes.rows[0].venue_id);
     const { stock, price, isAvailable, isPopular } = req.body || {};
+
+    if (price !== undefined) {
+      const parsedPrice = Number(price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return res.status(400).json({ error: 'Geçerli ve 0 veya üzeri bir fiyat giriniz.' });
+      }
+    }
 
     const updateRes = await db.query(
       `UPDATE products
@@ -815,7 +913,7 @@ router.get('/overview', async (req, res) => {
          FROM venue_reviews
          GROUP BY venue_id`
       ),
-      getVenueReviewsData(filterVenueId),
+      getVenueReviewsData(filterVenueId, { includeHidden: true }),
     ]);
 
     const revMap = new Map(revenueRes.rows.map((r) => [Number(r.venue_id), round2(Number(r.total_revenue || 0))]));
@@ -1434,6 +1532,177 @@ router.post('/tables/:tableId/close', async (req, res) => {
     return res.status(err.status || 500).json({
       error: err.message || 'Masa oturumu kapatılamadı.',
     });
+  }
+});
+
+router.get('/service-requests', async (req, res) => {
+  try {
+    const venueId = resolveVenueId(req, req.query.venueId);
+    const reqRes = await db.query(
+      `SELECT sr.*, t.table_code, t.table_name
+       FROM service_requests sr
+       JOIN cafe_tables t ON t.id = sr.table_id
+       WHERE sr.venue_id = $1
+         AND (sr.status = 'PENDING' OR sr.created_at >= NOW() - INTERVAL '1 day')
+       ORDER BY CASE sr.status WHEN 'PENDING' THEN 0 ELSE 1 END, sr.created_at DESC
+       LIMIT 30`,
+      [venueId]
+    );
+    return res.json({
+      requests: reqRes.rows.map((r) => ({
+        id: r.id,
+        venueId: r.venue_id,
+        tableId: r.table_id,
+        tableCode: r.table_code,
+        tableName: r.table_name,
+        requestType: r.request_type,
+        note: r.note || '',
+        status: r.status,
+        createdAt: r.created_at,
+        resolvedAt: r.resolved_at,
+      })),
+    });
+  } catch (err) {
+    console.error('[Admin Service Requests Error]', err);
+    return res.status(err.status || 500).json({ error: err.message || 'Çağrılar yüklenemedi.' });
+  }
+});
+
+router.patch('/service-requests/:id/resolve', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existingRes = await db.query('SELECT venue_id FROM service_requests WHERE id = $1', [id]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Çağrı kaydı bulunamadı.' });
+    }
+    assertVenueOwnership(req, existingRes.rows[0].venue_id);
+    const updRes = await db.query(
+      `UPDATE service_requests
+       SET status = 'RESOLVED', resolved_at = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING *`,
+      [id]
+    );
+    return res.json({ request: updRes.rows[0] });
+  } catch (err) {
+    console.error('[Admin Resolve Service Request Error]', err);
+    return res.status(err.status || 500).json({ error: err.message || 'Çağrı kapatılamadı.' });
+  }
+});
+
+router.post('/venues', async (req, res) => {
+  try {
+    if (req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Yeni restoran ekleme yetkisi sadece Sistem Yöneticisine aittir.' });
+    }
+    const { name, address = '', description = '', coverImage = '' } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Restoran adı zorunludur.' });
+    }
+    const slugBase = cleanName
+      .toLocaleLowerCase('tr-TR')
+      .replace(/ğ/g, 'g')
+      .replace(/ü/g, 'u')
+      .replace(/ş/g, 's')
+      .replace(/ı/g, 'i')
+      .replace(/ö/g, 'o')
+      .replace(/ç/g, 'c')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'restoran';
+    const slug = `${slugBase}-${Math.floor(100 + Math.random() * 900)}`;
+
+    const createdVenue = await db.withTransaction(async (tx) => {
+      const vRes = await tx.query(
+        `INSERT INTO venues (slug, name, description, address, cover_image, is_open)
+         VALUES ($1, $2, $3, $4, $5, TRUE)
+         RETURNING *`,
+        [
+          slug,
+          cleanName,
+          String(description || '').trim(),
+          String(address || '').trim(),
+          String(coverImage || '').trim(),
+        ]
+      );
+      const venue = vRes.rows[0];
+      await tx.query(
+        `INSERT INTO categories (venue_id, name, icon, sort_order, is_active)
+         VALUES ($1, 'Ana Menü', 'restaurant', 1, TRUE)`,
+        [venue.id]
+      );
+      const qrKey = generateSecureToken('k').slice(0, 12);
+      await tx.query(
+        `INSERT INTO cafe_tables (venue_id, table_code, table_name, capacity, qr_code_payload, is_active)
+         VALUES ($1, 'MASA-01', 'Masa 1', 4, $2, TRUE)`,
+        [venue.id, `qrmasa://enter/${slug}/MASA-01?k=${qrKey}`]
+      );
+      return venue;
+    });
+
+    return res.status(201).json({ venue: createdVenue });
+  } catch (err) {
+    console.error('[Admin Create Venue Error]', err);
+    return res.status(err.status || 500).json({ error: err.message || 'Restoran eklenemedi.' });
+  }
+});
+
+router.patch('/venues/:venueId/status', async (req, res) => {
+  try {
+    if (req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'İşletme durumunu değiştirme yetkisi sadece Sistem Yöneticisine aittir.' });
+    }
+    const venueId = Number(req.params.venueId);
+    const { isOpen } = req.body || {};
+    const updRes = await db.query(
+      'UPDATE venues SET is_open = $1 WHERE id = $2 RETURNING id, name, slug, is_open',
+      [Boolean(isOpen), venueId]
+    );
+    if (updRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Restoran bulunamadı.' });
+    }
+    return res.json({ venue: updRes.rows[0] });
+  } catch (err) {
+    console.error('[Admin Venue Status Error]', err);
+    return res.status(500).json({ error: 'Restoran durumu güncellenemedi.' });
+  }
+});
+
+router.patch('/reviews/:reviewId/visibility', async (req, res) => {
+  try {
+    if (req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Yorum moderasyon yetkisi sadece Sistem Yöneticisine aittir.' });
+    }
+    const reviewId = Number(req.params.reviewId);
+    const { isHidden } = req.body || {};
+    const updRes = await db.query(
+      'UPDATE venue_reviews SET is_hidden = $1 WHERE id = $2 RETURNING *',
+      [Boolean(isHidden), reviewId]
+    );
+    if (updRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Yorum bulunamadı.' });
+    }
+    return res.json({ review: updRes.rows[0] });
+  } catch (err) {
+    console.error('[Admin Review Visibility Error]', err);
+    return res.status(500).json({ error: 'Yorum görünürlüğü güncellenemedi.' });
+  }
+});
+
+router.delete('/reviews/:reviewId', async (req, res) => {
+  try {
+    if (req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Yorum silme yetkisi sadece Sistem Yöneticisine aittir.' });
+    }
+    const reviewId = Number(req.params.reviewId);
+    const delRes = await db.query('DELETE FROM venue_reviews WHERE id = $1 RETURNING id', [reviewId]);
+    if (delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Yorum bulunamadı.' });
+    }
+    return res.json({ deleted: true });
+  } catch (err) {
+    console.error('[Admin Delete Review Error]', err);
+    return res.status(500).json({ error: 'Yorum silinemedi.' });
   }
 });
 

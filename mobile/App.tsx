@@ -7,6 +7,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  Vibration,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -33,14 +34,14 @@ import { useCartStore } from './src/store/useCartStore';
 import { showAppDialog, showErrorDialog, useDialogStore } from './src/store/useDialogStore';
 import { useSessionStore } from './src/store/useSessionStore';
 import { extractQrPayloadFromUrl } from './src/utils/qrCode';
-import { Product, User, USER_ROLE_LABELS } from './src/types';
+import { OrderStatus, Product, User, USER_ROLE_LABELS } from './src/types';
 import { colors, iconSize, radius, spacing, typography } from './src/theme/tokens';
 
 type ActiveTab = 'MENU' | 'BILL';
 
 export default function App() {
   const { isHydrated, hydrate, user, logout } = useAuthStore();
-  const { venue, billSummary, leaveTable } = useSessionStore();
+  const { session, venue, billSummary, fetchBillAndOrders, leaveTable } = useSessionStore();
   const cartCount = useCartStore((s) => s.items.reduce((acc, it) => acc + it.quantity, 0));
   const activeDialog = useDialogStore((s) => s.dialog);
   const dialogSubmitting = useDialogStore((s) => s.isSubmitting);
@@ -52,6 +53,13 @@ export default function App() {
   const [authContextMessage, setAuthContextMessage] = useState<string | null>(null);
   const [resumeCartAfterAuth, setResumeCartAfterAuth] = useState(false);
   const [roleBanner, setRoleBanner] = useState<string | null>(null);
+  const [orderNotif, setOrderNotif] = useState<{
+    type: 'CANCELLED' | 'READY';
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const prevOrderStatusMapRef = useRef<Map<number, OrderStatus>>(new Map());
+  const billInitializedRef = useRef(false);
 
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [suggestedRemoved, setSuggestedRemoved] = useState<string[]>([]);
@@ -89,12 +97,85 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const isBusiness = user?.role === 'ADMIN' || user?.role === 'RESTAURANT';
+    const token = session?.sessionToken;
+    prevOrderStatusMapRef.current = new Map();
+    billInitializedRef.current = false;
+    setOrderNotif(null);
+
+    if (isBusiness || !token) return;
+
+    fetchBillAndOrders(true);
+    const interval = setInterval(() => {
+      fetchBillAndOrders(true);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [session?.sessionToken, user?.role, fetchBillAndOrders]);
+
+  useEffect(() => {
+    const isBusiness = user?.role === 'ADMIN' || user?.role === 'RESTAURANT';
+    if (isBusiness || !session?.sessionToken) return;
+    const orders = billSummary?.orders || [];
+    if (orders.length === 0) return;
+
+    const prevMap = prevOrderStatusMapRef.current;
+    if (!billInitializedRef.current) {
+      for (const o of orders) {
+        prevMap.set(o.id, o.status);
+      }
+      billInitializedRef.current = true;
+      return;
+    }
+
+    for (const o of orders) {
+      const prev = prevMap.get(o.id);
+      if (prev && prev !== 'CANCELLED' && o.status === 'CANCELLED') {
+        const itemSummary = (o.items || [])
+          .map((i) => `${i.quantity}x ${i.productName}`)
+          .join(', ');
+        const reason = o.cancelReason || 'Restoran tarafından iptal edildi';
+        Vibration.vibrate([0, 300, 120, 300]);
+        setOrderNotif({
+          type: 'CANCELLED',
+          title: `Sipariş #${o.id} iptal edildi`,
+          subtitle: `${itemSummary ? `${itemSummary} • ` : ''}Neden: ${reason}`,
+        });
+        showAppDialog({
+          variant: 'error',
+          title: 'Siparişiniz iptal edildi',
+          lines: [
+            `Sipariş #${o.id} restoran tarafından iptal edildi.`,
+            ...(itemSummary ? [`Ürünler: ${itemSummary}`] : []),
+            `İptal nedeni: ${reason}`,
+          ],
+          confirmLabel: 'Siparişlere git',
+          cancelLabel: 'Kapat',
+          onConfirm: () => setActiveTab('BILL'),
+        });
+      } else if (prev && prev !== 'READY' && o.status === 'READY') {
+        Vibration.vibrate([0, 220, 100, 220]);
+        setOrderNotif({
+          type: 'READY',
+          title: `Siparişiniz hazır! (#${o.id})`,
+          subtitle: 'Siparişiniz servise hazır.',
+        });
+      }
+      prevMap.set(o.id, o.status);
+    }
+  }, [billSummary?.orders, session?.sessionToken, user?.role]);
+
+  useEffect(() => {
     if (!isHydrated) return;
     let active = true;
 
     const handleDeepLink = async (rawUrl: string | null | undefined) => {
       if (!active || !rawUrl) return;
-      const qrPayload = extractQrPayloadFromUrl(rawUrl);
+      let qrPayload: string | null = null;
+      try {
+        qrPayload = extractQrPayloadFromUrl(rawUrl);
+      } catch {
+        return;
+      }
       if (!qrPayload) return;
       try {
         await useSessionStore.getState().enterWithQr(qrPayload);
@@ -318,6 +399,41 @@ export default function App() {
             </View>
           )}
 
+          {orderNotif && !isAdmin && !isRestaurant && (
+            <Pressable
+              onPress={() => {
+                setOrderNotif(null);
+                setActiveTab('BILL');
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: spacing.sm,
+                backgroundColor: orderNotif.type === 'CANCELLED' ? colors.danger : colors.success,
+                paddingHorizontal: spacing.lg,
+                paddingVertical: spacing.sm,
+              }}
+            >
+              <Ionicons
+                name={orderNotif.type === 'CANCELLED' ? 'alert-circle' : 'checkmark-circle'}
+                size={iconSize.md}
+                color="#FFFFFF"
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                  {orderNotif.title}
+                </Text>
+                <Text
+                  style={{ color: 'rgba(255,255,255,0.92)', fontSize: 11 }}
+                  numberOfLines={2}
+                >
+                  {orderNotif.subtitle}
+                </Text>
+              </View>
+              <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>Gör</Text>
+            </Pressable>
+          )}
+
           {authVisible ? (
             <AuthScreen
               contextMessage={authContextMessage}
@@ -361,20 +477,6 @@ export default function App() {
                   />
                 )}
                 {activeTab === 'BILL' && <OrdersAndBillScreen />}
-
-                <Pressable
-                  style={({ pressed }) => [styles.assistantFab, pressed && styles.assistantFabPressed]}
-                  onPress={() => setAssistantVisible(true)}
-                  accessibilityRole="button"
-                  accessibilityLabel="Menü asistanını aç"
-                >
-                  <Ionicons
-                    name="chatbubble-ellipses"
-                    size={iconSize.md}
-                    color={colors.textOnDark}
-                  />
-                  <Text style={styles.assistantFabText}>Asistan</Text>
-                </Pressable>
               </View>
 
               <View style={styles.bottomNav}>

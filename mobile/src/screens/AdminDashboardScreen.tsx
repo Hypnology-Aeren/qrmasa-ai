@@ -15,11 +15,12 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  Vibration,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest, getApiBaseUrl } from '../services/api';
-import { CafeTable, Category, Order, OrderStatus, Product, USER_ROLE_LABELS, Venue } from '../types';
+import { CafeTable, Category, Order, OrderStatus, Product, ServiceRequest, USER_ROLE_LABELS, Venue } from '../types';
 import { useAuthStore } from '../store/useAuthStore';
 import { showAppDialog, showErrorDialog, useDialogStore } from '../store/useDialogStore';
 import { AppDialogHost } from '../components/AppDialog';
@@ -64,6 +65,13 @@ export const AdminDashboardScreen: React.FC<Props> = ({
   const [refreshing, setRefreshing] = useState(false);
 
   const [stats, setStats] = useState<any>(null);
+  const [topProducts, setTopProducts] = useState<any[]>([]);
+  const [serviceRequests, setServiceRequests] = useState<ServiceRequest[]>([]);
+  const [period, setPeriod] = useState<'day' | 'week' | 'month' | 'all'>('all');
+  const [newOrderBanner, setNewOrderBanner] = useState<string | null>(null);
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<number | null>(null);
+  const prevPendingIdsRef = useRef<Set<number>>(new Set());
+  const firstLoadDoneRef = useRef(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -221,27 +229,71 @@ export const AdminDashboardScreen: React.FC<Props> = ({
     }
   };
 
-  const loadAll = async (venueIdParam = activeVenueId) => {
-    setRefreshing(true);
+  const loadAll = async (venueIdParam = activeVenueId, silent = false) => {
+    if (!silent) setRefreshing(true);
     try {
-      const [dashRes, ordRes, prodRes, tabRes] = await Promise.all([
+      const [dashRes, ordRes, prodRes, tabRes, reqRes] = await Promise.all([
         apiRequest(`/api/admin/dashboard?venueId=${venueIdParam}`),
         apiRequest(`/api/admin/orders?venueId=${venueIdParam}`),
         apiRequest(`/api/admin/products?venueId=${venueIdParam}`),
         apiRequest(`/api/admin/tables?venueId=${venueIdParam}`),
+        apiRequest<{ requests: ServiceRequest[] }>(`/api/admin/service-requests?venueId=${venueIdParam}`).catch(
+          () => ({ requests: [] as ServiceRequest[] })
+        ),
       ]);
       setStats(dashRes.stats);
+      setTopProducts(dashRes.topProducts || []);
       setOrders(ordRes.orders);
       setCategories(prodRes.categories);
       setProducts(prodRes.products);
       setTables(tabRes.tables);
-      if (prodRes.categories.length > 0) {
-        setFormCatId(prodRes.categories[0].id);
+      setServiceRequests((reqRes.requests || []).filter((r) => r.status === 'PENDING'));
+
+      const currentPending = new Set<number>(
+        (ordRes.orders || []).filter((o: Order) => o.status === 'PENDING').map((o: Order) => o.id)
+      );
+      if (firstLoadDoneRef.current) {
+        const added = [...currentPending].filter((id) => !prevPendingIdsRef.current.has(id));
+        if (added.length > 0) {
+          const newest = (ordRes.orders || []).find((o: Order) => o.id === added[0]);
+          const tableLabel = newest?.tableName || newest?.tableCode || 'Masa';
+          const itemsPreview = (newest?.items || [])
+            .map((i: any) => `${i.quantity}x ${i.productName}`)
+            .join(', ');
+          const totalText = `${Number(newest?.totalAmount || 0).toFixed(0)} ₺`;
+          setNewOrderBanner(
+            `Yeni sipariş! ${tableLabel} • ${totalText}${itemsPreview ? ` (${itemsPreview})` : ''}`
+          );
+          Vibration.vibrate([0, 300, 120, 300, 120, 300]);
+          if (!showProductModal && !showTableModal && !qrModalTable && cancelOrderTarget === null) {
+            showAppDialog({
+              variant: 'info',
+              title: 'Yeni sipariş geldi!',
+              lines: [
+                `Masa: ${tableLabel}`,
+                ...(itemsPreview ? [`Ürünler: ${itemsPreview}`] : []),
+                `Toplam: ${Number(newest?.totalAmount || 0).toFixed(2)} ₺`,
+              ],
+              cancelLabel: 'Kapat',
+              confirmLabel: 'Siparişlere git',
+              onConfirm: () => setTab('ORDERS'),
+            });
+          }
+        }
+      } else {
+        firstLoadDoneRef.current = true;
+      }
+      prevPendingIdsRef.current = currentPending;
+
+      if (!showProductModal && prodRes.categories.length > 0) {
+        setFormCatId((curr) =>
+          prodRes.categories.some((c: Category) => c.id === curr) ? curr : prodRes.categories[0].id
+        );
       }
     } catch (err: any) {
-      showErrorDialog('Yönetim paneli hatası', err.message);
+      if (!silent) showErrorDialog('Yönetim paneli hatası', err.message);
     } finally {
-      setRefreshing(false);
+      if (!silent) setRefreshing(false);
     }
   };
 
@@ -250,7 +302,12 @@ export const AdminDashboardScreen: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
+    firstLoadDoneRef.current = false;
     loadAll(activeVenueId);
+    const timer = setInterval(() => {
+      loadAll(activeVenueId, true);
+    }, 5000);
+    return () => clearInterval(timer);
   }, [activeVenueId]);
 
   useEffect(() => {
@@ -290,15 +347,30 @@ export const AdminDashboardScreen: React.FC<Props> = ({
     };
   }, [backHandlerRef, qrModalTable, showTableModal, showProductModal, tab]);
 
-  const handleUpdateOrderStatus = async (orderId: number, status: OrderStatus) => {
+  const handleUpdateOrderStatus = async (
+    orderId: number,
+    status: OrderStatus,
+    cancelReason?: string
+  ) => {
     try {
       await apiRequest(`/api/admin/orders/${orderId}/status`, {
         method: 'PATCH',
-        body: { status },
+        body: { status, ...(cancelReason ? { cancelReason } : {}) },
       });
       await loadAll(activeVenueId);
     } catch (err: any) {
       showErrorDialog('İşlem başarısız', err.message);
+    }
+  };
+
+  const handleResolveServiceRequest = async (reqId: number) => {
+    try {
+      await apiRequest(`/api/admin/service-requests/${reqId}/resolve`, {
+        method: 'PATCH',
+      });
+      setServiceRequests((prev) => prev.filter((r) => r.id !== reqId));
+    } catch (err: any) {
+      showErrorDialog('Çağrı kapatılamadı', err.message);
     }
   };
 
@@ -553,16 +625,23 @@ export const AdminDashboardScreen: React.FC<Props> = ({
         removable: idx > 0,
       }));
 
+    const parsedPrice = Number(formPrice.trim().replace(',', '.'));
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      showErrorDialog('Geçersiz fiyat', 'Lütfen 0 veya üzeri geçerli bir fiyat giriniz.', 'productModal');
+      return;
+    }
+
     const parsedExtras = formExtras
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
       .map((pair, idx) => {
         const [n, pr] = pair.split(':');
+        const extraPrice = Number((pr || '25').trim().replace(',', '.'));
         return {
           id: `custom_ext_${idx}_${Date.now()}`,
           name: (n || '').trim(),
-          price: Number(pr || 25),
+          price: Number.isFinite(extraPrice) && extraPrice >= 0 ? extraPrice : 25,
         };
       })
       .filter((e) => e.name);
@@ -572,7 +651,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({
       categoryId: formCatId,
       name: formName.trim(),
       description: formDesc.trim() || formName.trim(),
-      price: Number(formPrice),
+      price: parsedPrice,
       isAvailable: editingProduct ? editingProduct.isAvailable : true,
       isPopular: formPopular,
       imageUrl: formImageUrl.trim() || undefined,
@@ -686,23 +765,89 @@ export const AdminDashboardScreen: React.FC<Props> = ({
         </View>
       </View>
 
+      {newOrderBanner ? (
+        <Pressable
+          onPress={() => {
+            setNewOrderBanner(null);
+            setTab('ORDERS');
+          }}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: spacing.sm,
+            backgroundColor: colors.warning,
+            paddingHorizontal: spacing.lg,
+            paddingVertical: spacing.sm,
+          }}
+        >
+          <Ionicons name="notifications" size={iconSize.sm} color="#FFFFFF" />
+          <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700', flex: 1 }}>
+            {newOrderBanner}
+          </Text>
+          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '600' }}>Kapat</Text>
+        </Pressable>
+      ) : null}
+
       {stats && (
-        <View style={styles.kpiRow}>
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiVal}>{Number(stats.totalRevenue || 0).toFixed(0)} ₺</Text>
-            <Text style={styles.kpiLabel}>Toplam ciro</Text>
+        <>
+          <View
+            style={{
+              flexDirection: 'row',
+              gap: spacing.xs,
+              paddingHorizontal: spacing.lg,
+              paddingTop: spacing.sm,
+            }}
+          >
+            {(
+              [
+                ['day', 'Bugün'],
+                ['week', 'Bu Hafta'],
+                ['month', 'Bu Ay'],
+                ['all', 'Tümü'],
+              ] as const
+            ).map(([key, label]) => (
+              <Pressable
+                key={key}
+                onPress={() => setPeriod(key)}
+                style={{
+                  flex: 1,
+                  paddingVertical: 6,
+                  borderRadius: radius.pill,
+                  alignItems: 'center',
+                  backgroundColor: period === key ? colors.accent : colors.bgSubtle,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: period === key ? colors.textOnAccent : colors.textSecondary,
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
           </View>
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiVal}>
-              {Number(stats.pending_orders || 0) + Number(stats.preparing_orders || 0)}
-            </Text>
-            <Text style={styles.kpiLabel}>Aktif sipariş</Text>
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiCard}>
+              <Text style={styles.kpiVal}>
+                {Number(stats.periodStats?.[period]?.revenue ?? stats.totalRevenue ?? 0).toFixed(0)} ₺
+              </Text>
+              <Text style={styles.kpiLabel}>Ciro ({period === 'day' ? 'Bugün' : period === 'week' ? '7g' : period === 'month' ? '30g' : 'Toplam'})</Text>
+            </View>
+            <View style={styles.kpiCard}>
+              <Text style={styles.kpiVal}>
+                {Number(stats.pending_orders || 0) + Number(stats.preparing_orders || 0)}
+              </Text>
+              <Text style={styles.kpiLabel}>Aktif sipariş</Text>
+            </View>
+            <View style={styles.kpiCard}>
+              <Text style={styles.kpiVal}>{stats.activeTables}</Text>
+              <Text style={styles.kpiLabel}>Açık masa</Text>
+            </View>
           </View>
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiVal}>{stats.activeTables}</Text>
-            <Text style={styles.kpiLabel}>Açık masa</Text>
-          </View>
-        </View>
+        </>
       )}
 
       <View style={styles.tabs}>
@@ -765,7 +910,93 @@ export const AdminDashboardScreen: React.FC<Props> = ({
           />
         )}
 
-        {activeDish && (
+        {tab === 'ORDERS' && serviceRequests.length > 0 ? (
+          <View
+            style={{
+              backgroundColor: colors.warningSoft,
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.warning,
+              padding: spacing.md,
+              marginBottom: spacing.md,
+              gap: spacing.sm,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary }}>
+              Garson Çağrıları ({serviceRequests.length})
+            </Text>
+            {serviceRequests.map((sr) => (
+              <View
+                key={sr.id}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: spacing.sm,
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary }}>
+                    {sr.tableName || sr.tableCode}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                    {sr.requestType === 'BILL_CASH'
+                      ? 'Nakit hesap istedi'
+                      : sr.requestType === 'WATER_NAPKIN'
+                      ? 'Su / peçete istedi'
+                      : 'Garson çağırdı'}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => handleResolveServiceRequest(sr.id)}
+                  style={{
+                    backgroundColor: colors.accent,
+                    paddingHorizontal: spacing.md,
+                    paddingVertical: 6,
+                    borderRadius: radius.sm,
+                  }}
+                >
+                  <Text style={{ color: colors.textOnAccent, fontSize: 12, fontWeight: '700' }}>
+                    İlgilenildi
+                  </Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {tab === 'ORDERS' && topProducts.length > 0 ? (
+          <View
+            style={{
+              backgroundColor: colors.bgSurface,
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.borderSubtle,
+              padding: spacing.md,
+              marginBottom: spacing.md,
+              gap: 6,
+            }}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary, marginBottom: 2 }}>
+              En çok satan ürünler
+            </Text>
+            {topProducts.slice(0, 5).map((tp, idx) => (
+              <View
+                key={tp.id || idx}
+                style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+              >
+                <Text style={{ fontSize: 12, color: colors.textSecondary, flex: 1 }} numberOfLines={1}>
+                  {idx + 1}. {tp.productName || tp.name}
+                </Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textPrimary }}>
+                  {tp.totalQty ?? tp.orderCount ?? 0} adet
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {tab === 'PRODUCTS' && activeDish && (
           <View style={styles.showcaseCard}>
             <Pressable
               style={styles.showcasePressArea}
@@ -962,7 +1193,7 @@ export const AdminDashboardScreen: React.FC<Props> = ({
                         {ord.status !== 'CANCELLED' && ord.status !== 'SERVED' && !isOrderPaid && (
                           <Pressable
                             style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressedSoft]}
-                            onPress={() => handleUpdateOrderStatus(ord.id, 'CANCELLED')}
+                            onPress={() => setCancelOrderTarget(ord.id)}
                           >
                             <Text style={styles.cancelBtnText}>İptal</Text>
                           </Pressable>
@@ -1761,6 +1992,62 @@ export const AdminDashboardScreen: React.FC<Props> = ({
             </ScrollView>
           </View>
           <AppDialogHost scope="tableModal" />
+        </View>
+      </Modal>
+
+      <Modal visible={cancelOrderTarget !== null} transparent animationType="fade">
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.45)',
+            justifyContent: 'center',
+            padding: spacing.lg,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: colors.bgSurface,
+              borderRadius: radius.md,
+              padding: spacing.lg,
+              gap: spacing.sm,
+            }}
+          >
+            <Text style={{ fontSize: 16, fontWeight: '700', color: colors.textPrimary }}>
+              Sipariş iptal nedeni
+            </Text>
+            {['Malzeme tükendi', 'Müşteri talebi', 'Mutfak yoğunluğu', 'Diğer'].map((reason) => (
+              <Pressable
+                key={reason}
+                style={{
+                  paddingVertical: 12,
+                  paddingHorizontal: spacing.md,
+                  borderRadius: radius.sm,
+                  borderWidth: 1,
+                  borderColor: colors.borderSubtle,
+                  backgroundColor: colors.bgCanvas,
+                }}
+                onPress={async () => {
+                  const targetId = cancelOrderTarget;
+                  setCancelOrderTarget(null);
+                  if (targetId !== null) {
+                    await handleUpdateOrderStatus(targetId, 'CANCELLED', reason);
+                  }
+                }}
+              >
+                <Text style={{ fontSize: 14, fontWeight: '600', color: colors.textPrimary }}>
+                  {reason}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => setCancelOrderTarget(null)}
+              style={{ alignItems: 'center', paddingVertical: 10 }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textMuted }}>
+                Vazgeç
+              </Text>
+            </Pressable>
+          </View>
         </View>
       </Modal>
 

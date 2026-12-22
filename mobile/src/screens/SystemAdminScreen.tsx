@@ -2,18 +2,20 @@ import React, { MutableRefObject, useCallback, useEffect, useState } from 'react
 import {
   ActivityIndicator,
   Image,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { apiRequest } from '../services/api';
 import { USER_ROLE_LABELS, VenueReview, VenueReviewSummary } from '../types';
 import { useAuthStore } from '../store/useAuthStore';
-import { showErrorDialog } from '../store/useDialogStore';
+import { showAppDialog, showErrorDialog } from '../store/useDialogStore';
 import { colors, hitSlop, iconSize, radius, spacing, typography } from '../theme/tokens';
 
 interface Props {
@@ -55,6 +57,11 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
   const [restaurants, setRestaurants] = useState<OverviewRestaurant[]>([]);
   const [reviewsSummary, setReviewsSummary] = useState<VenueReviewSummary | null>(null);
   const [reviews, setReviews] = useState<VenueReview[]>([]);
+  const [showAddVenueModal, setShowAddVenueModal] = useState(false);
+  const [newVenueName, setNewVenueName] = useState('');
+  const [newVenueAddress, setNewVenueAddress] = useState('');
+  const [newVenueDesc, setNewVenueDesc] = useState('');
+  const [savingVenue, setSavingVenue] = useState(false);
 
   const loadOverview = useCallback(
     async (venueFilter: number | 'ALL' = selectedVenueId, isPull = false) => {
@@ -89,11 +96,22 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
     loadOverview(selectedVenueId, false);
   }, [selectedVenueId]);
 
+  const selectedRestaurant =
+    selectedVenueId !== 'ALL'
+      ? restaurants.find((r) => r.id === selectedVenueId) || null
+      : null;
+  const isInRestaurant = tab === 'REVIEWS' && selectedVenueId !== 'ALL';
+
+  const handleBackToRestaurants = useCallback(() => {
+    setSelectedVenueId('ALL');
+    setTab('RESTAURANTS');
+  }, []);
+
   useEffect(() => {
     if (!backHandlerRef) return;
     backHandlerRef.current = () => {
       if (tab === 'REVIEWS') {
-        setTab('RESTAURANTS');
+        handleBackToRestaurants();
         return true;
       }
       return false;
@@ -101,7 +119,77 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
     return () => {
       if (backHandlerRef) backHandlerRef.current = null;
     };
-  }, [backHandlerRef, tab]);
+  }, [backHandlerRef, tab, handleBackToRestaurants]);
+
+  const handleCreateVenue = async () => {
+    if (!newVenueName.trim()) {
+      showErrorDialog('Eksik bilgi', 'Restoran adı zorunludur.');
+      return;
+    }
+    setSavingVenue(true);
+    try {
+      await apiRequest('/api/admin/venues', {
+        method: 'POST',
+        body: {
+          name: newVenueName.trim(),
+          address: newVenueAddress.trim(),
+          description: newVenueDesc.trim(),
+        },
+      });
+      setShowAddVenueModal(false);
+      setNewVenueName('');
+      setNewVenueAddress('');
+      setNewVenueDesc('');
+      await loadOverview(selectedVenueId, false);
+    } catch (err: any) {
+      showErrorDialog('Restoran eklenemedi', err?.message || 'Bir hata oluştu.');
+    } finally {
+      setSavingVenue(false);
+    }
+  };
+
+  const handleToggleVenueStatus = async (rest: OverviewRestaurant) => {
+    try {
+      await apiRequest(`/api/admin/venues/${rest.id}/status`, {
+        method: 'PATCH',
+        body: { isOpen: !rest.isOpen },
+      });
+      await loadOverview(selectedVenueId, false);
+    } catch (err: any) {
+      showErrorDialog('Durum güncellenemedi', err?.message || 'Bir hata oluştu.');
+    }
+  };
+
+  const handleToggleReviewVisibility = async (rev: VenueReview) => {
+    try {
+      await apiRequest(`/api/admin/reviews/${rev.id}/visibility`, {
+        method: 'PATCH',
+        body: { isHidden: !rev.isHidden },
+      });
+      await loadOverview(selectedVenueId, false);
+    } catch (err: any) {
+      showErrorDialog('Güncellenemedi', err?.message || 'Yorum görünürlüğü değiştirilemedi.');
+    }
+  };
+
+  const handleDeleteReview = (rev: VenueReview) => {
+    showAppDialog({
+      variant: 'warning',
+      confirmTone: 'danger',
+      title: 'Yorumu sil',
+      lines: ['Bu müşteri yorumunu kalıcı olarak silmek istediğinize emin misiniz?'],
+      cancelLabel: 'Vazgeç',
+      confirmLabel: 'Sil',
+      onConfirm: async () => {
+        try {
+          await apiRequest(`/api/admin/reviews/${rev.id}`, { method: 'DELETE' });
+          await loadOverview(selectedVenueId, false);
+        } catch (err: any) {
+          showErrorDialog('Silinemedi', err?.message || 'Yorum silinemedi.');
+        }
+      },
+    });
+  };
 
   const formatDate = (iso: string) => {
     try {
@@ -118,6 +206,16 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
   return (
     <View style={styles.container}>
       <View style={styles.header}>
+        {isInRestaurant ? (
+          <Pressable
+            hitSlop={hitSlop}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.pressedSoft]}
+            onPress={handleBackToRestaurants}
+            accessibilityLabel="Restoranlara dön"
+          >
+            <Ionicons name="arrow-back" size={iconSize.md} color={colors.textOnDark} />
+          </Pressable>
+        ) : null}
         <View style={styles.headerLeft}>
           <View style={styles.headerTitleRow}>
             <Text style={styles.headerTitle}>Sistem Yönetici Paneli</Text>
@@ -128,7 +226,9 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
             ) : null}
           </View>
           <Text style={styles.headerSub} numberOfLines={1}>
-            Restoran ciroları, yıldız puanları ve müşteri yorumları
+            {isInRestaurant && selectedRestaurant
+              ? selectedRestaurant.name
+              : 'Restoran ciroları, yıldız puanları ve müşteri yorumları'}
           </Text>
         </View>
         <Pressable
@@ -141,51 +241,44 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
         </Pressable>
       </View>
 
-      {summary ? (
+      {isInRestaurant && selectedRestaurant ? (
         <View style={styles.kpiRow}>
           <View style={styles.kpiCard}>
-            <Text style={styles.kpiVal}>{Number(summary.totalRevenue || 0).toFixed(0)} ₺</Text>
+            <Text style={styles.kpiVal}>
+              {Number(selectedRestaurant.totalRevenue || 0).toFixed(0)} ₺
+            </Text>
             <Text style={styles.kpiLabel}>Toplam ciro</Text>
           </View>
           <View style={styles.kpiCard}>
             <View style={styles.kpiStarRow}>
               <Ionicons name="star" size={iconSize.sm} color={colors.warning} />
-              <Text style={styles.kpiVal}>{Number(summary.averageRating || 0).toFixed(1)}</Text>
+              <Text style={styles.kpiVal}>
+                {Number(selectedRestaurant.averageRating || 0).toFixed(1)}
+              </Text>
             </View>
             <Text style={styles.kpiLabel}>Ortalama puan</Text>
           </View>
           <View style={styles.kpiCard}>
-            <Text style={styles.kpiVal}>{summary.totalReviews}</Text>
+            <Text style={styles.kpiVal}>{selectedRestaurant.totalReviews}</Text>
             <Text style={styles.kpiLabel}>Toplam yorum</Text>
           </View>
         </View>
       ) : null}
 
       <View style={styles.tabs}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.tabItem,
-            tab === 'RESTAURANTS' && styles.tabItemActive,
-            pressed && styles.pressedSoft,
-          ]}
-          onPress={() => setTab('RESTAURANTS')}
-        >
-          <Text style={[styles.tabText, tab === 'RESTAURANTS' && styles.tabTextActive]}>
-            Restoranlar ({restaurants.length})
-          </Text>
-        </Pressable>
-        <Pressable
-          style={({ pressed }) => [
-            styles.tabItem,
-            tab === 'REVIEWS' && styles.tabItemActive,
-            pressed && styles.pressedSoft,
-          ]}
-          onPress={() => setTab('REVIEWS')}
-        >
-          <Text style={[styles.tabText, tab === 'REVIEWS' && styles.tabTextActive]}>
-            Yorumlar ({summary?.totalReviews || reviews.length})
-          </Text>
-        </Pressable>
+        {!isInRestaurant ? (
+          <View style={[styles.tabItem, styles.tabItemActive]}>
+            <Text style={[styles.tabText, styles.tabTextActive]}>
+              Restoranlar ({restaurants.length})
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.tabItem, styles.tabItemActive]}>
+            <Text style={[styles.tabText, styles.tabTextActive]}>
+              Yorumlar ({selectedRestaurant?.totalReviews ?? reviews.length})
+            </Text>
+          </View>
+        )}
       </View>
 
       <ScrollView
@@ -205,8 +298,30 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
             <ActivityIndicator size="small" color={colors.accent} />
             <Text style={styles.stateText}>Özet veriler yükleniyor...</Text>
           </View>
-        ) : tab === 'RESTAURANTS' ? (
-          restaurants.length === 0 ? (
+        ) : !isInRestaurant ? (
+          <>
+            <Pressable
+              style={({ pressed }) => [
+                {
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: colors.accent,
+                  borderRadius: radius.md,
+                  paddingVertical: 12,
+                  marginBottom: spacing.md,
+                },
+                pressed && styles.pressedSoft,
+              ]}
+              onPress={() => setShowAddVenueModal(true)}
+            >
+              <Ionicons name="add-circle-outline" size={iconSize.md} color={colors.textOnAccent} />
+              <Text style={{ color: colors.textOnAccent, fontSize: 14, fontWeight: '700' }}>
+                Yeni Restoran Ekle
+              </Text>
+            </Pressable>
+            {restaurants.length === 0 ? (
             <View style={styles.centerBox}>
               <Text style={styles.stateText}>Kayıtlı restoran bulunmuyor.</Text>
             </View>
@@ -269,13 +384,38 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
                     <Text style={styles.metricVal}>{rest.totalOrders}</Text>
                   </View>
                   <View style={styles.metricActionCol}>
+                    <Pressable
+                      hitSlop={hitSlop}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        handleToggleVenueStatus(rest);
+                      }}
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: radius.pill,
+                        backgroundColor: rest.isOpen ? colors.accentSoft : colors.dangerSoft,
+                        marginRight: 4,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '700',
+                          color: rest.isOpen ? colors.accentText : colors.danger,
+                        }}
+                      >
+                        {rest.isOpen ? 'Açık' : 'Kapalı'}
+                      </Text>
+                    </Pressable>
                     <Text style={styles.viewReviewsLink}>Yorumları gör</Text>
                     <Ionicons name="chevron-forward" size={iconSize.sm} color={colors.accent} />
                   </View>
                 </View>
               </Pressable>
             ))
-          )
+          )}
+          </>
         ) : (
           <View>
             {restaurants.length > 1 ? (
@@ -285,24 +425,6 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
                 contentContainerStyle={styles.filterChipsRow}
                 style={styles.filterScroll}
               >
-                <Pressable
-                  hitSlop={hitSlop}
-                  style={({ pressed }) => [
-                    styles.filterChip,
-                    selectedVenueId === 'ALL' && styles.filterChipActive,
-                    pressed && styles.pressedSoft,
-                  ]}
-                  onPress={() => setSelectedVenueId('ALL')}
-                >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      selectedVenueId === 'ALL' && styles.filterChipTextActive,
-                    ]}
-                  >
-                    Tüm restoranlar
-                  </Text>
-                </Pressable>
                 {restaurants.map((r) => {
                   const active = selectedVenueId === r.id;
                   return (
@@ -381,24 +503,153 @@ export const SystemAdminScreen: React.FC<Props> = ({ onLogout, backHandlerRef })
                   <View style={styles.reviewTop}>
                     <View style={styles.reviewMeta}>
                       <Text style={styles.reviewerName}>{rev.customerName}</Text>
-                      <Text style={styles.reviewDate}>
-                        {selectedVenueId === 'ALL' && rev.venueName
-                          ? `${rev.venueName}, ${formatDate(rev.createdAt)}`
-                          : formatDate(rev.createdAt)}
-                      </Text>
+                      <Text style={styles.reviewDate}>{formatDate(rev.createdAt)}</Text>
                     </View>
                     <View style={styles.reviewScoreBox}>
                       <Ionicons name="star" size={iconSize.sm} color={colors.warning} />
                       <Text style={styles.reviewScoreText}>{rev.rating}/5</Text>
                     </View>
                   </View>
-                  <Text style={styles.reviewComment}>{rev.comment}</Text>
+                  <Text style={styles.reviewComment}>
+                    {rev.isHidden ? '[Gizli] ' : ''}
+                    {rev.comment}
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      gap: spacing.sm,
+                      marginTop: spacing.sm,
+                      justifyContent: 'flex-end',
+                    }}
+                  >
+                    <Pressable
+                      onPress={() => handleToggleReviewVisibility(rev)}
+                      style={{
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 5,
+                        borderRadius: radius.sm,
+                        backgroundColor: colors.bgSubtle,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.textSecondary }}>
+                        {rev.isHidden ? 'Göster' : 'Gizle'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleDeleteReview(rev)}
+                      style={{
+                        paddingHorizontal: spacing.sm,
+                        paddingVertical: 5,
+                        borderRadius: radius.sm,
+                        backgroundColor: colors.dangerSoft,
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.danger }}>
+                        Sil
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
               ))
             )}
           </View>
         )}
       </ScrollView>
+
+      <Modal visible={showAddVenueModal} transparent animationType="fade">
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.45)',
+            justifyContent: 'center',
+            padding: spacing.lg,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: colors.bgSurface,
+              borderRadius: radius.md,
+              padding: spacing.lg,
+              gap: spacing.sm,
+            }}
+          >
+            <Text style={{ fontSize: 17, fontWeight: '700', color: colors.textPrimary }}>
+              Yeni Restoran Ekle
+            </Text>
+            <TextInput
+              value={newVenueName}
+              onChangeText={setNewVenueName}
+              placeholder="Restoran adı"
+              placeholderTextColor={colors.textMuted}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.borderStrong,
+                borderRadius: radius.sm,
+                paddingHorizontal: spacing.md,
+                paddingVertical: 10,
+                color: colors.textPrimary,
+              }}
+            />
+            <TextInput
+              value={newVenueAddress}
+              onChangeText={setNewVenueAddress}
+              placeholder="Adres"
+              placeholderTextColor={colors.textMuted}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.borderStrong,
+                borderRadius: radius.sm,
+                paddingHorizontal: spacing.md,
+                paddingVertical: 10,
+                color: colors.textPrimary,
+              }}
+            />
+            <TextInput
+              value={newVenueDesc}
+              onChangeText={setNewVenueDesc}
+              placeholder="Kısa açıklama"
+              placeholderTextColor={colors.textMuted}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.borderStrong,
+                borderRadius: radius.sm,
+                paddingHorizontal: spacing.md,
+                paddingVertical: 10,
+                color: colors.textPrimary,
+              }}
+            />
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xs }}>
+              <Pressable
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  borderRadius: radius.sm,
+                  backgroundColor: colors.bgSubtle,
+                  alignItems: 'center',
+                }}
+                onPress={() => setShowAddVenueModal(false)}
+              >
+                <Text style={{ fontWeight: '700', color: colors.textSecondary }}>Vazgeç</Text>
+              </Pressable>
+              <Pressable
+                disabled={savingVenue}
+                style={{
+                  flex: 1,
+                  paddingVertical: 12,
+                  borderRadius: radius.sm,
+                  backgroundColor: colors.accent,
+                  alignItems: 'center',
+                }}
+                onPress={handleCreateVenue}
+              >
+                <Text style={{ fontWeight: '700', color: colors.textOnAccent }}>
+                  {savingVenue ? 'Kaydediliyor...' : 'Kaydet'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -417,6 +668,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
     gap: spacing.sm,
+  },
+  backBtn: {
+    minHeight: 40,
+    minWidth: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.sm,
+    backgroundColor: 'rgba(255,255,255,0.14)',
   },
   headerLeft: {
     flex: 1,
